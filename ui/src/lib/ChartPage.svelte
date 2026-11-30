@@ -243,10 +243,18 @@
   let selectedChart = $state<ChartType>("distribution");
   let metricOptions = $derived(selectedChart === "paired" ? pairedMetrics : allMetrics);
 
-  function onChartChange() {
-    if (!metricOptions.includes(selectedMetric)) {
-      selectedMetric = metricOptions[0] ?? "";
+  function onChartChange(event: Event & { currentTarget: HTMLSelectElement }) {
+    const destinationMetrics = event.currentTarget.value === "paired" ? pairedMetrics : allMetrics;
+    if (!destinationMetrics.includes(selectedMetric)) {
+      selectedMetric = destinationMetrics[0] ?? "";
       rebuildGroups();
+    }
+  }
+
+  function onPairedMetricsChange(names: string[]) {
+    pairedMetrics = names;
+    if (!names.includes(selectedMetric)) {
+      selectedMetric = names[0] ?? "";
     }
   }
 
@@ -312,6 +320,7 @@
       {comparison}
       metric={selectedMetric}
       {config}
+      onmetricschange={onPairedMetricsChange}
     />
   {/if}
 {/if}

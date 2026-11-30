@@ -2,7 +2,7 @@
   import { onDestroy, tick } from "svelte";
   import { getComparisonByRef } from "../api";
   import { sortMetrics, type ViewConfig } from "../Tools";
-  import { formatMetricValue, formatNumber } from "../metricFormatters";
+  import { ELAPSED_TIME_FORMAT_TAG, formatMetricValue, formatNumber } from "../metricFormatters";
   import {
     pairMetric, defaultBoundaries, createScoreBands, scoreBandBoundaries,
     buildTransitions, layoutSankey, type RefResults, type PairedSummary, type ScoreBand,
@@ -15,9 +15,10 @@
     comparison: Comparison;
     metric: string;
     config: ViewConfig;
+    onmetricschange?: (names: string[]) => void;
   }
 
-  let { project, experiment, sets, comparison, metric, config }: Props = $props();
+  let { project, experiment, sets, comparison, metric, config, onmetricschange }: Props = $props();
   type SetOption = { project: string; experiment: string; set: string; id: string; label: string };
   const identity = (entity: { project: string; experiment: string; set?: string }) =>
     JSON.stringify([entity.project, entity.experiment, entity.set]);
@@ -107,6 +108,7 @@
       toResults = b.results;
       definitions = b.definitions;
       summaries = calculated;
+      onmetricschange?.(names);
       status = "loaded";
     } catch (error) {
       if (request !== requestId) return;
@@ -149,12 +151,14 @@
 
   const format = (value: number | null | undefined, name = metric, signed = false) =>
     value == null ? "\u2014" : `${signed && value > 0 ? "+" : ""}${formatMetricValue(value, definitions[name]?.tags, formatNumber, { allowNegative: true })}`;
+  const formatBoundary = (value: number) =>
+    `${value}${definition?.tags?.includes(ELAPSED_TIME_FORMAT_TAG) ? "ms" : ""}`;
   const bandName = (index: number) => bands[index]?.label.trim() ?? "";
   const bandRange = (index: number) => !boundaries ? "" : index === 0
-    ? `< ${format(boundaries[0])}`
+    ? `< ${formatBoundary(boundaries[0])}`
     : index === boundaries.length
-      ? `\u2265 ${format(boundaries[index - 1])}`
-      : `${format(boundaries[index - 1])} to < ${format(boundaries[index])}`;
+      ? `\u2265 ${formatBoundary(boundaries[index - 1])}`
+      : `${formatBoundary(boundaries[index - 1])} to < ${formatBoundary(boundaries[index])}`;
   const bandLabel = (index: number) => `${bandName(index)} (${bandRange(index)})`;
   function updateBand(index: number, patch: Partial<ScoreBand>) {
     bandOverrides[metric] = bands.map((band, i) => i === index ? { ...band, ...patch } : { ...band });

@@ -529,6 +529,39 @@ test.describe('Chart page', () => {
     await expect(matrix.getByRole('cell')).toHaveCount(9);
   });
 
+  for (const { metric, start, end, value, suffix } of [
+    { metric: 'accuracy', start: '0.5001', end: '0.5002', value: 0.50015, suffix: '' },
+    { metric: 'latency', start: '1000.0001', end: '1000.0002', value: 1000.00015, suffix: 'ms' },
+  ]) {
+    test(`band labels preserve exact ${metric} boundaries in raw units`, async ({ mockedPage: page }) => {
+      const results = { 'ref-1': { ...data.setAResult, metrics: { [metric]: { value } } } };
+      await page.route('**/compare-by-ref', (route) => route.fulfill({ json: {
+        ...data.comparisonByRef,
+        metric_definitions: {
+          ...data.metricDefinitions,
+          latency: { ...data.metricDefinitions.latency, tags: ['lower-is-better', 'elapsed_time'] },
+        },
+        experiment_set: { ...data.comparisonByRef.experiment_set, results },
+        experiment_baseline: { ...data.comparisonByRef.experiment_baseline, results },
+      } }));
+      await page.locator('#chart-select').selectOption('paired');
+      await page.locator('#metric-select').selectOption(metric);
+      await expect(page.getByTestId('paired-count')).toHaveText('1');
+      await page.getByLabel('Band 2 starts at', { exact: true }).fill(start);
+      await page.getByLabel('Band 3 starts at', { exact: true }).fill(end);
+
+      const range = `${start}${suffix} to < ${end}${suffix}`;
+      const matrix = page.getByRole('region', { name: 'Transition matrix' });
+      await expect(matrix.getByRole('columnheader', { name: `Medium ${range}`, exact: true })).toBeVisible();
+      await expect(matrix.getByRole('rowheader', { name: `Medium ${range}`, exact: true })).toBeVisible();
+      await expect(matrix.locator('tbody td').nth(4)).toHaveText('1');
+      await expect(matrix.locator('tbody td').nth(4)).toHaveAttribute('title', `Medium (${range}) → Medium (${range}): 1 refs (100.0%), same band`);
+      const sankey = page.getByRole('region', { name: 'Sankey transitions' });
+      await expect(sankey.locator('.band-legend')).toContainText(`Medium (${range}): 1 → 1`);
+      await expect(sankey.locator('path title')).toHaveText(`Medium (${range}) → Medium (${range}): 1 refs`);
+    });
+  }
+
   test('band rows can be reordered after removal and addition without separating labels and starts', async ({ mockedPage: page }) => {
     await page.locator('#chart-select').selectOption('paired');
     await expect(page.getByTestId('paired-count')).toHaveText('5');
@@ -551,11 +584,11 @@ test.describe('Chart page', () => {
     await expect(page.getByRole('alert')).toHaveCount(0);
     const matrix = page.getByRole('region', { name: 'Transition matrix' });
     await expect(matrix.getByRole('columnheader')).toHaveText([
-      'To: set-a →', 'Low< 0.500', 'Restored middle0.500 to < 0.800', 'High≥ 0.800',
+      'To: set-a →', 'Low< 0.5', 'Restored middle0.5 to < 0.8', 'High≥ 0.8',
     ]);
     await expect(matrix.getByRole('cell')).toHaveCount(9);
     await expect(page.getByRole('region', { name: 'Sankey transitions' }).locator('.band-legend'))
-      .toContainText('Restored middle (0.500 to < 0.800)');
+      .toContainText('Restored middle (0.5 to < 0.8)');
 
     await page.getByRole('button', { name: 'Reorder band 2', exact: true })
       .dragTo(page.getByLabel('Band 3 label', { exact: true }));
@@ -693,6 +726,38 @@ test.describe('Chart page', () => {
     await page.locator('#chart-select').selectOption('distribution');
     await expect(page.locator('#metric-select')).toHaveValue('accuracy');
     await expect(page.locator('.chart-container circle')).toHaveCount(20);
+  });
+
+  test('paired metric selector discovers per-ref-only metrics and reconciles pair changes', async ({ mockedPage: page }) => {
+    await page.route('**/compare-by-ref', (route) => {
+      const set = new URL(route.request().url()).pathname.split('/sets/')[1].split('/')[0];
+      const metric = set === 'set-b' ? 'alternate_score' : 'derived_score';
+      return route.fulfill({ json: {
+        ...data.comparisonByRef,
+        experiment_set: {
+          ...data.comparisonByRef.experiment_set, set,
+          results: { 'ref-1': { ...data.setAResult, metrics: { [metric]: { value: set === 'baseline' ? 0.5 : 0.75 } } } },
+        },
+        experiment_baseline: {
+          ...data.comparisonByRef.experiment_baseline,
+          results: { 'ref-1': { ...data.baselineResult, metrics: { [metric]: { value: 0.5 } } } },
+        },
+      } });
+    });
+    await page.locator('#chart-select').selectOption('paired');
+    const selector = page.locator('#metric-select');
+    await expect(selector).toHaveValue('derived_score');
+    await expect(selector.locator('option')).toHaveText(['derived_score']);
+    await expect(page.getByTestId('paired-count')).toHaveText('1');
+    await expect(page.locator('.deltas').getByRole('row', { name: /derived_score/ })).toContainText('+0.250');
+    await page.getByLabel('To set', { exact: true }).selectOption(JSON.stringify(['alpha-project', 'exp-001', 'set-b']));
+    await expect(selector.locator('option')).toHaveText(['alternate_score', 'derived_score']);
+    await expect(selector).toHaveValue('derived_score');
+    await page.getByLabel('From set', { exact: true }).selectOption(JSON.stringify(['alpha-project', 'exp-001', 'set-b']));
+    await expect(selector).toHaveValue('alternate_score');
+    await expect(selector.locator('option')).toHaveText(['alternate_score']);
+    await expect(page.getByTestId('paired-count')).toHaveText('1');
+    await expect(page.locator('.deltas').getByRole('row', { name: /alternate_score/ })).toContainText('0.000');
   });
 
   test('paired chart guidance is visible beside each chart without the old comment blocks', async ({ mockedPage: page }) => {

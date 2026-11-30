@@ -168,6 +168,8 @@ including custom aggregate functions. Active tag filters and reference
 boundaries apply through that same API. Unmatched refs and missing/non-finite
 metric values are excluded and reported, with a separate eligible sample size
 for every metric. Each eligible reference has equal weight.
+The paired metric selector reflects the selected sets' per-reference metrics,
+including custom metrics absent from raw results or whole-set aggregates.
 
 - The metric table shows each metric's mean paired **To − From** change,
   95% confidence interval, and matched-reference count.
@@ -185,7 +187,9 @@ for every metric. Each eligible reference has equal weight.
   headers, Sankey legends, and tooltips, with ranges retained for context.
   The first band covers all scores below the next band's start. Later bands
   include their starting value; starts must be finite and strictly increasing,
-  and labels must be nonempty and unique. Add or remove rows for 2–6 bands.
+  and labels must be nonempty and unique. Displayed boundaries preserve numeric
+  precision in raw metric units (milliseconds for elapsed-time metrics).
+  Add or remove rows for 2–6 bands.
   Drag a row's leading grab handle to reorder bands by starting score after
   adding a band; labels and starts move together. Keyboard users can focus a
   handle and use the Up/Down arrow keys. The first, unbounded-low band stays fixed.
