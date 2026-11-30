@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import DistributionChart from "./charts/DistributionChart.svelte";
+  import PairedComparison from "./charts/PairedComparison.svelte";
   import RefFilterWarning from "./RefFilterWarning.svelte";
   import { getSets, getSetResults, getComparison } from "./api";
   import type { ViewConfig } from "./Tools";
@@ -16,8 +17,11 @@
 
   let loadingState: "loading" | "loaded" | "error" = $state("loading");
   let allMetrics: string[] = $state([]);
+  let pairedMetrics: string[] = $state([]);
   let selectedMetric: string = $state("");
   let metricDefinitions: Record<string, MetricDefinition> = $state({});
+  let comparison: Comparison | undefined = $state();
+  let availableSets: string[] = $state([]);
 
   interface SetGroup {
     label: string;
@@ -38,6 +42,7 @@
 
   // Store all results per set for metric switching without re-fetching
   let resultsBySet: Map<string, Result[]> = new Map();
+  let annotationsBySet: Map<string, Annotation[]> = new Map();
   let setOrder: string[] = [];
 
   const fetchData = async () => {
@@ -45,17 +50,20 @@
       loadingState = "loading";
 
       // Get metric definitions from comparison
-      const comparison = await getComparison(project.name, experiment.name, undefined, config.comparison_target, config.ref_filter);
-      metricDefinitions = comparison.metric_definitions ?? {};
+      const loadedComparison = await getComparison(project.name, experiment.name, undefined, config.comparison_target, config.ref_filter);
+      comparison = loadedComparison;
+      metricDefinitions = loadedComparison.metric_definitions ?? {};
 
       // Get ordered set list: project baseline, active comparison, then remaining sets
       const allSets = await getSets(project.name, experiment.name);
+      availableSets = allSets;
       const projBaseline = comparison.project_baseline;
       const expBaseline = comparison.experiment_baseline;
       const target = comparison.comparison_target;
 
       setOrder = [];
       resultsBySet = new Map();
+      annotationsBySet = new Map();
 
       // Determine if project and experiment baselines point to the same set
       const sameBaseline =
@@ -142,6 +150,10 @@
         });
       await Promise.all(fetches);
 
+      for (const [label, results] of resultsBySet) {
+        annotationsBySet.set(label, extractAnnotations(results));
+      }
+
       if (comparison.ref_filter_refs) {
         const refs = new Set(comparison.ref_filter_refs);
         for (const [label, results] of resultsBySet) {
@@ -161,6 +173,12 @@
         }
       }
       allMetrics = [...metricSet].sort();
+      for (const entity of [comparison.project_baseline, comparison.experiment_baseline, comparison.comparison_target, ...(comparison.sets ?? [])]) {
+        for (const key of Object.keys(entity?.result?.metrics ?? {})) {
+          metricSet.add(key);
+        }
+      }
+      pairedMetrics = [...metricSet].sort();
 
       if (!selectedMetric || !allMetrics.includes(selectedMetric)) {
         selectedMetric = allMetrics[0] ?? "";
@@ -178,7 +196,7 @@
     groups = setOrder.map((setName) => ({
       label: setName,
       values: extractMetricValues(resultsBySet.get(setName) ?? [], selectedMetric),
-      annotations: extractAnnotations(resultsBySet.get(setName) ?? []),
+      annotations: annotationsBySet.get(setName) ?? [],
     }));
   }
 
@@ -186,6 +204,7 @@
     const seen = new Set<string>();
     const annotations: Annotation[] = [];
     for (const r of results) {
+      if (r.ref) continue;
       if (r.annotations) {
         for (const a of r.annotations) {
           const key = `${a.text ?? ""}|${a.uri ?? ""}`;
@@ -214,13 +233,22 @@
     rebuildGroups();
   }
 
-  type ChartType = "distribution";
+  type ChartType = "distribution" | "paired";
 
   const chartTypes: { value: ChartType; label: string }[] = [
     { value: "distribution", label: "distribution" },
+    { value: "paired", label: "paired comparison" },
   ];
 
-  let selectedChart: ChartType = $state("distribution");
+  let selectedChart = $state<ChartType>("distribution");
+  let metricOptions = $derived(selectedChart === "paired" ? pairedMetrics : allMetrics);
+
+  function onChartChange() {
+    if (!metricOptions.includes(selectedMetric)) {
+      selectedMetric = metricOptions[0] ?? "";
+      rebuildGroups();
+    }
+  }
 
   onMount(() => {
     fetchData();
@@ -246,7 +274,7 @@
   <div class="controls">
     <div class="control-group">
       <label for="chart-select">Chart</label>
-      <select id="chart-select" bind:value={selectedChart}>
+      <select id="chart-select" bind:value={selectedChart} onchange={onChartChange}>
         {#each chartTypes as ct}
           <option value={ct.value}>{ct.label}</option>
         {/each}
@@ -259,7 +287,7 @@
         bind:value={selectedMetric}
         onchange={onMetricChange}
       >
-        {#each allMetrics as metric}
+        {#each metricOptions as metric}
           <option value={metric}>{metric}</option>
         {/each}
       </select>
@@ -276,6 +304,15 @@
         metricDefinition={currentMetricDefinition}
       />
     {/if}
+  {:else if selectedChart === "paired" && comparison}
+    <PairedComparison
+      project={project.name}
+      experiment={experiment.name}
+      sets={availableSets}
+      {comparison}
+      metric={selectedMetric}
+      {config}
+    />
   {/if}
 {/if}
 

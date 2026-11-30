@@ -85,6 +85,12 @@ results through the catalog API or Python client.
   load and navigation, without resetting other display options or tag filters.
 - Aggregate comparison metric DTOs can include response-only metadata fields
   such as `unique_refs`, `wins`, and `ties`.
+- Paired comparison charts consume `compare-by-ref` aggregates rather than
+  re-aggregating raw iterations in the browser. The UI joins finite metric
+  values by ref, computes equally weighted paired changes and deterministic
+  paired-ref bootstrap intervals in a cancellable Web Worker, and uses one score-band transition matrix
+  for both the heatmap and Sankey. These exploratory client-side statistics
+  never modify persisted statistics or baseline selections.
 - `DerivedMetricService` serializes each raw result row for Python as
   `{ref?, set?, ground_truth_uri?, inference_uri?, evaluation_uri?, metrics}`.
   Metric values remain numeric, classification strings, or retrieval objects
