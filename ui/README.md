@@ -164,7 +164,8 @@ only when some cases cannot be paired; expand it for the counts.
 
 The view pairs the catalog's existing per-reference aggregates by reference ID,
 not row position. Repeated iterations are aggregated by the API before pairing,
-including custom aggregate functions. Active tag filters and reference
+including custom aggregate functions; iteration numbers are not paired.
+n counts matched references, not iterations. Active tag filters and reference
 boundaries apply through that same API. Unmatched refs and missing/non-finite
 metric values are excluded and reported, with a separate eligible sample size
 for every metric. Each eligible reference has equal weight.
@@ -172,7 +173,12 @@ The paired metric selector reflects the selected sets' per-reference metrics,
 including custom metrics absent from raw results or whole-set aggregates.
 
 - The metric table shows each metric's mean paired **To − From** change,
-  95% confidence interval, and matched-reference count.
+  95% confidence interval, and **Coverage (eligible/shared refs)**, such as
+  `87/100`. The selected chart shows the same coverage, including `0/shared`
+  when no scores qualify. Eligible references have finite scores in both sets;
+  shared references are all reference IDs present in both sets, regardless of
+  score availability. Missing scores can change which cases support each
+  metric; unmatched references remain listed under **Excluded cases**.
   These are means of reference-level changes, not necessarily changes in the
   whole-set aggregate (for example, totals or micro-averaged scores).
 - Confidence intervals use the 2.5th and 97.5th percentiles of 2,000 deterministic
@@ -180,6 +186,9 @@ including custom metrics absent from raw results or whole-set aggregates.
   interval; constant changes have zero-width intervals. These are exploratory,
   unadjusted intervals, not a significance test or correction for comparing
   many metrics. Small or constant samples can give unreliable intervals.
+  These reference-level intervals estimate the mean paired change, not the
+  variation expected across full reruns. Inference and evaluator variability
+  are not separately estimated.
 - The transition matrix and Sankey use identical named score bands and counts.
   The matrix labels the column axis **To: [set] →** and the row axis
   **From: [set] ↓**; hover a set name for its full project/experiment/set path.
@@ -203,8 +212,10 @@ including custom metrics absent from raw results or whole-set aggregates.
   is fixed, not a second encoding of the count; tooltips identify the outcome.
   Matching colored badges above the matrix total the cases in better, same,
   and worse bands. These sum the matrix cells, not the exact-score win counts.
-- Improved/regressed counts compare exact numeric changes and respect the
-  `lower-is-better` definition tag. They are distinct from **Band changed**:
+- **Observed improved/regressed** counts compare exact per-reference aggregate
+  changes and respect the `lower-is-better` definition tag. They are not
+  statistically established improvements or regressions for individual cases.
+  They are distinct from **Band changed**:
   an improvement can remain in the same band. Sankey ribbons are colored by
   their source band; the legend lists each band's From and To counts.
 

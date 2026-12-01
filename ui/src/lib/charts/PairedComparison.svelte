@@ -254,13 +254,15 @@
       </label>
     </div>
     <p class="method">Use From for your control and To for the variant you want to evaluate.
-      Choose sets with the same evaluation cases and metric meanings; only matching reference IDs with scores in both sets are compared.</p>
+      Choose sets with the same evaluation cases and metric meanings.</p>
     {#if status === "loading"}
       <p role="status">Loading paired results...</p>
     {:else if status === "error"}
       <p role="alert">{errorMessage}</p>
       <button class="btn" onclick={() => loadPair(options.find((option) => option.id === fromId)!, options.find((option) => option.id === toId)!)}>Retry</button>
     {:else}
+      <p class="method">Iterations are aggregated within each reference before comparison; iteration numbers are not paired.
+        n counts matched references, not iterations.</p>
       {#if fromOnly || toOnly || sharedRefs > pairs.length}
         <details class="chart-help">
           <summary>Excluded cases</summary>
@@ -268,16 +270,20 @@
             matching refs without a finite score on both sides for {metric}: {sharedRefs - pairs.length}.</p>
         </details>
       {/if}
+      <div class="summary-cards">
+        <div><span>Coverage (eligible/shared refs)</span><strong data-testid="paired-count">{pairs.length}/{sharedRefs}</strong></div>
+        {#if pairs.length}
+          <div><span>Band changed</span><strong>{boundaries ? transitions.changed : "\u2014"}</strong></div>
+          <div><span>Observed improved</span><strong class="good">{transitions.improved}</strong></div>
+          <div><span>Observed regressed</span><strong class="bad">{transitions.regressed}</strong></div>
+          <div><span>Unchanged</span><strong>{transitions.unchanged}</strong></div>
+        {/if}
+      </div>
       {#if !pairs.length}
         <p class="no-data">No paired numeric values for metric "{metric}". Choose another metric or set.</p>
       {:else}
-        <div class="summary-cards">
-          <div><span>Paired refs</span><strong data-testid="paired-count">{pairs.length}</strong></div>
-          <div><span>Band changed</span><strong>{boundaries ? transitions.changed : "\u2014"}</strong></div>
-          <div><span>Improved</span><strong class="good">{transitions.improved}</strong></div>
-          <div><span>Regressed</span><strong class="bad">{transitions.regressed}</strong></div>
-          <div><span>Unchanged</span><strong>{transitions.unchanged}</strong></div>
-        </div>
+        <p class="method">Observed improved/regressed counts describe per-reference aggregate changes,
+          not statistically established improvements or regressions for individual cases.</p>
         <section class="panel band-controls" aria-labelledby="score-bands-heading">
           <div class="band-editor-heading">
             <h3 id="score-bands-heading">Score bands</h3>
@@ -428,16 +434,18 @@
         {/if}
       {/if}
       <h3>Paired metric deltas</h3>
-      <p class="method">Use n to see how many matched cases support each metric.
-        Consider the size of the change as well as its interval; a narrow interval alone does not mean a change matters in practice.</p>
+      <p class="method">Coverage shows n eligible references with finite scores in both sets / all shared reference IDs.
+        Missing scores can change which cases support each metric.</p>
+      <p class="method">95% reference-level bootstrap intervals estimate the mean paired change (To − From),
+        not variation across full reruns. Inference and evaluator variability are not separately estimated.</p>
       <p class="method">
-        Mean of per-ref changes, not a difference of whole-set aggregates.
-        95% percentile bootstrap intervals use 2,000 deterministic paired-ref resamples.
+        Means equally weight references and need not equal changes in whole-set aggregates.
+        Percentile intervals use 2,000 deterministic paired-ref resamples.
         Exploratory intervals are unadjusted for multiple comparisons; small or constant samples can yield unreliable or zero-width intervals.
       </p>
       <div class="table-scroll">
         <table class="deltas">
-          <thead><tr><th scope="col">Metric</th><th scope="col">Mean Δ</th><th scope="col">95% CI low</th><th scope="col">95% CI high</th><th scope="col">n (refs)</th></tr></thead>
+          <thead><tr><th scope="col">Metric</th><th scope="col">Mean Δ</th><th scope="col">95% CI low</th><th scope="col">95% CI high</th><th scope="col">Coverage (eligible/shared refs)</th></tr></thead>
           <tbody>
             {#each summaries as row}
               <tr class:selected={row.metric === metric}>
@@ -445,7 +453,7 @@
                 <td>{format(row.mean, row.metric, true)}</td>
                 <td>{format(row.low, row.metric, true)}</td>
                 <td>{format(row.high, row.metric, true)}</td>
-                <td>{row.n}</td>
+                <td>{row.n}/{sharedRefs}</td>
               </tr>
             {/each}
           </tbody>

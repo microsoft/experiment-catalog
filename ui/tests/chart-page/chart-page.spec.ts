@@ -387,7 +387,7 @@ test.describe('Chart page', () => {
 
   test('paired comparison renders matched deltas, matrix, and conserved Sankey counts', async ({ mockedPage: page }) => {
     await page.locator('#chart-select').selectOption('paired');
-    await expect(page.getByTestId('paired-count')).toHaveText('5');
+    await expect(page.getByTestId('paired-count')).toHaveText('5/5');
     await expect(page.getByRole('region', { name: 'Paired change confidence interval' })).toHaveCount(0);
     await expect(page.locator('.interval-panel, svg.interval')).toHaveCount(0);
     const matrix = page.getByRole('region', { name: 'Transition matrix' });
@@ -429,7 +429,7 @@ test.describe('Chart page', () => {
 
   test('transition matrix uses light improvement, same-band, and regression colors with metric direction', async ({ mockedPage: page }) => {
     await page.locator('#chart-select').selectOption('paired');
-    await expect(page.getByTestId('paired-count')).toHaveText('5');
+    await expect(page.getByTestId('paired-count')).toHaveText('5/5');
     const cells = page.getByRole('region', { name: 'Transition matrix' }).locator('tbody td');
     const colors = () => cells.evaluateAll((elements) =>
       elements.map((element) => getComputedStyle(element, '::before').backgroundColor));
@@ -458,7 +458,7 @@ test.describe('Chart page', () => {
 
   test('colored band totals sum matrix outcomes and update with bands, direction, and swapped sets', async ({ mockedPage: page }) => {
     await page.locator('#chart-select').selectOption('paired');
-    await expect(page.getByTestId('paired-count')).toHaveText('5');
+    await expect(page.getByTestId('paired-count')).toHaveText('5/5');
     const totals = page.getByRole('group', { name: 'Band transition totals' }).locator('.band-total');
     const counts = () => totals.locator('strong').allTextContents();
     await expect.poll(counts).toEqual(['4', '1', '0']);
@@ -480,7 +480,7 @@ test.describe('Chart page', () => {
 
   test('configurable bands validate input and metric changes honor lower-is-better and time formatting', async ({ mockedPage: page }) => {
     await page.locator('#chart-select').selectOption('paired');
-    await expect(page.getByTestId('paired-count')).toHaveText('5');
+    await expect(page.getByTestId('paired-count')).toHaveText('5/5');
     await page.getByRole('button', { name: 'Remove band 3', exact: true }).click();
     await page.getByLabel('Band 2 starts at', { exact: true }).fill('0.7');
     await expect(page.getByRole('region', { name: 'Transition matrix' }).getByRole('cell')).toHaveCount(4);
@@ -498,7 +498,7 @@ test.describe('Chart page', () => {
 
   test('named band rows update matrix and Sankey labels and retain edits per metric', async ({ mockedPage: page }) => {
     await page.locator('#chart-select').selectOption('paired');
-    await expect(page.getByTestId('paired-count')).toHaveText('5');
+    await expect(page.getByTestId('paired-count')).toHaveText('5/5');
     await page.getByLabel('Band 1 label', { exact: true }).fill('Needs work');
     await page.getByLabel('Band 2 label', { exact: true }).fill('Acceptable');
     await page.getByLabel('Band 3 label', { exact: true }).fill('Excellent');
@@ -546,7 +546,7 @@ test.describe('Chart page', () => {
       } }));
       await page.locator('#chart-select').selectOption('paired');
       await page.locator('#metric-select').selectOption(metric);
-      await expect(page.getByTestId('paired-count')).toHaveText('1');
+      await expect(page.getByTestId('paired-count')).toHaveText('1/1');
       await page.getByLabel('Band 2 starts at', { exact: true }).fill(start);
       await page.getByLabel('Band 3 starts at', { exact: true }).fill(end);
 
@@ -564,7 +564,7 @@ test.describe('Chart page', () => {
 
   test('band rows can be reordered after removal and addition without separating labels and starts', async ({ mockedPage: page }) => {
     await page.locator('#chart-select').selectOption('paired');
-    await expect(page.getByTestId('paired-count')).toHaveText('5');
+    await expect(page.getByTestId('paired-count')).toHaveText('5/5');
     await expect(page.getByRole('button', { name: 'Reorder band 1', exact: true })).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Remove band 2', exact: true }).click();
@@ -608,7 +608,7 @@ test.describe('Chart page', () => {
 
   test('band dragging preserves intervening rows and rejects dropping on the fixed first band', async ({ mockedPage: page }) => {
     await page.locator('#chart-select').selectOption('paired');
-    await expect(page.getByTestId('paired-count')).toHaveText('5');
+    await expect(page.getByTestId('paired-count')).toHaveText('5/5');
     await page.getByRole('button', { name: 'Add band', exact: true }).click();
     await page.getByLabel('Band 4 label', { exact: true }).fill('Top');
     await page.getByLabel('Band 4 starts at', { exact: true }).fill('0.9');
@@ -634,6 +634,63 @@ test.describe('Chart page', () => {
     await expect(page.getByRole('region', { name: 'Transition matrix' }).getByRole('cell')).toHaveCount(16);
   });
 
+  test('paired coverage counts eligible/shared references per metric and updates with the selected pair', async ({ mockedPage: page }) => {
+    const from = makeResults('baseline', [0.2, 0.4, 0.6, 0.8]).map((result) => ({
+      ...result,
+      metrics: { ...result.metrics, unscored: { count: 100, value: 0.5 } },
+    }));
+    const to = makeResults('set-a', [0.3, 0.5, 0.7, 0.9]).map((result, index) => ({
+      ...result,
+      ref: index === 3 ? 'only-to' : result.ref,
+      metrics: {
+        accuracy: { count: 100, value: index === 1 ? null : result.metrics.accuracy.value },
+        latency: { count: 100, value: index === 2 ? result.metrics.latency.value : null },
+        unscored: { count: 100, value: null },
+      },
+    }));
+    const byRef = (results: Array<{ ref: string }>) =>
+      Object.fromEntries(results.map((result) => [result.ref, result]));
+    await page.route('**/compare-by-ref', (route) => {
+      const set = new URL(route.request().url()).pathname.split('/sets/')[1].split('/')[0];
+      return route.fulfill({ json: {
+        ...data.comparisonByRef,
+        experiment_set: {
+          ...data.comparisonByRef.experiment_set, set,
+          results: byRef(set === 'baseline' ? from : set === 'set-a' ? to : setBResults),
+        },
+        experiment_baseline: { ...data.comparisonByRef.experiment_baseline, results: byRef(from) },
+      } });
+    });
+    await page.locator('#chart-select').selectOption('paired');
+    const coverage = page.getByTestId('paired-count');
+    await expect(coverage).toHaveText('2/3');
+    const table = page.locator('.deltas');
+    await expect(table.getByRole('columnheader', { name: 'Coverage (eligible/shared refs)', exact: true })).toBeVisible();
+    const metricCoverage = (name: string) => table.getByRole('row', { name: new RegExp(`^${name}`) }).getByRole('cell').last();
+    await expect(metricCoverage('accuracy')).toHaveText('2/3');
+    await expect(metricCoverage('latency')).toHaveText('1/3');
+    await expect(metricCoverage('unscored')).toHaveText('0/3');
+    await page.getByText('Excluded cases', { exact: true }).click();
+    await expect(page.getByRole('region', { name: 'Paired comparison' })).toContainText('Only in From: 1; only in To: 1');
+    await expect(page.getByRole('region', { name: 'Paired comparison' })).toContainText('matching refs without a finite score on both sides for accuracy: 1');
+
+    await page.locator('#metric-select').selectOption('latency');
+    await expect(coverage).toHaveText('1/3');
+    await page.locator('#metric-select').selectOption('unscored');
+    await expect(coverage).toHaveText('0/3');
+    await expect(page.getByText('No paired numeric values', { exact: false })).toBeVisible();
+    await expect(table).toBeVisible();
+    await page.getByLabel('To set', { exact: true }).selectOption(JSON.stringify(['alpha-project', 'exp-001', 'set-b']));
+    await expect(coverage).toHaveText('0/4');
+    await expect(metricCoverage('accuracy')).toHaveText('4/4');
+    await expect(metricCoverage('latency')).toHaveText('4/4');
+    await expect(metricCoverage('unscored')).toHaveText('0/4');
+    await page.locator('#metric-select').selectOption('accuracy');
+    await expect(coverage).toHaveText('4/4');
+    await page.getByRole('button', { name: 'Swap sets' }).click();
+    await expect(coverage).toHaveText('4/4');
+  });
+
   test('paired ref filtering reaches the aggregation API and reports unmatched refs', async ({ mockedPage: page }) => {
     const config = btoa(JSON.stringify({
       tags: 'include-tags=hard',
@@ -646,7 +703,7 @@ test.describe('Chart page', () => {
     const url = new URL((await request).url());
     expect(url.searchParams.get('ref-set')).toBe('set-a');
     expect(url.searchParams.get('include-tags')).toBe('hard');
-    await expect(page.getByTestId('paired-count')).toHaveText('1');
+    await expect(page.getByTestId('paired-count')).toHaveText('1/1');
     const deltaCells = page.locator('.deltas').getByRole('row', { name: /accuracy/ }).getByRole('cell');
     await expect(deltaCells.nth(1)).toHaveText('—');
     await expect(deltaCells.nth(2)).toHaveText('—');
@@ -667,6 +724,7 @@ test.describe('Chart page', () => {
     fail = false;
     await page.getByRole('button', { name: 'Retry', exact: true }).click();
     await expect(page.getByText('No paired numeric values', { exact: false })).toBeVisible();
+    await expect(page.getByTestId('paired-count')).toHaveText('0/0');
     await page.getByText('Excluded cases', { exact: true }).click();
     await expect(page.getByRole('region', { name: 'Paired comparison' })).toContainText('Only in From: 1; only in To: 1');
     await expect(page.locator('.sankey')).toHaveCount(0);
@@ -694,7 +752,7 @@ test.describe('Chart page', () => {
     await page.locator('#chart-select').selectOption('paired');
     await expect(page.getByLabel('From set', { exact: true }))
       .toHaveValue(JSON.stringify(['beta-project', 'remote-experiment', 'remote-control']));
-    await expect(page.getByTestId('paired-count')).toHaveText('5');
+    await expect(page.getByTestId('paired-count')).toHaveText('5/5');
     await expect(page.locator('.deltas').getByRole('row', { name: /accuracy/ })).toContainText('+0.436');
   });
 
@@ -721,7 +779,7 @@ test.describe('Chart page', () => {
     await page.goto(chartUrl);
     await page.locator('#chart-select').selectOption('paired');
     await page.locator('#metric-select').selectOption('derived_score');
-    await expect(page.getByTestId('paired-count')).toHaveText('1');
+    await expect(page.getByTestId('paired-count')).toHaveText('1/1');
     await expect(page.locator('.deltas').getByRole('row', { name: /derived_score/ })).toContainText('+0.250');
     await page.locator('#chart-select').selectOption('distribution');
     await expect(page.locator('#metric-select')).toHaveValue('accuracy');
@@ -748,7 +806,7 @@ test.describe('Chart page', () => {
     const selector = page.locator('#metric-select');
     await expect(selector).toHaveValue('derived_score');
     await expect(selector.locator('option')).toHaveText(['derived_score']);
-    await expect(page.getByTestId('paired-count')).toHaveText('1');
+    await expect(page.getByTestId('paired-count')).toHaveText('1/1');
     await expect(page.locator('.deltas').getByRole('row', { name: /derived_score/ })).toContainText('+0.250');
     await page.getByLabel('To set', { exact: true }).selectOption(JSON.stringify(['alpha-project', 'exp-001', 'set-b']));
     await expect(selector.locator('option')).toHaveText(['alternate_score', 'derived_score']);
@@ -756,13 +814,13 @@ test.describe('Chart page', () => {
     await page.getByLabel('From set', { exact: true }).selectOption(JSON.stringify(['alpha-project', 'exp-001', 'set-b']));
     await expect(selector).toHaveValue('alternate_score');
     await expect(selector.locator('option')).toHaveText(['alternate_score']);
-    await expect(page.getByTestId('paired-count')).toHaveText('1');
+    await expect(page.getByTestId('paired-count')).toHaveText('1/1');
     await expect(page.locator('.deltas').getByRole('row', { name: /alternate_score/ })).toContainText('0.000');
   });
 
   test('paired chart guidance is visible beside each chart without the old comment blocks', async ({ mockedPage: page }) => {
     await page.locator('#chart-select').selectOption('paired');
-    await expect(page.getByTestId('paired-count')).toHaveText('5');
+    await expect(page.getByTestId('paired-count')).toHaveText('5/5');
     await expect(page.getByText('Use From for your control', { exact: false })).toBeVisible();
     await expect(page.locator('.band-controls')).toContainText('Keep the same boundaries when comparing different variants');
     const matrixHelp = page.getByRole('region', { name: 'Transition matrix' }).locator('.method').first();
@@ -774,7 +832,15 @@ test.describe('Chart page', () => {
     await expect(sankeyHelp).toContainText("Counts below show each band's From → To totals");
     await expect(sankeyHelp).toContainText('use the matrix for individual transition counts');
     await expect(sankeyHelp).not.toContainText('Hover a ribbon');
-    await expect(page.getByText('Use n to see how many matched cases', { exact: false })).toBeVisible();
+    await expect(page.getByText('Iterations are aggregated within each reference', { exact: false })).toBeVisible();
+    await expect(page.getByText('n counts matched references, not iterations.', { exact: false })).toBeVisible();
+    await expect(page.getByText('95% reference-level bootstrap intervals estimate the mean paired change', { exact: false })).toBeVisible();
+    await expect(page.getByText('not variation across full reruns.', { exact: false })).toBeVisible();
+    await expect(page.getByText('Inference and evaluator variability are not separately estimated.', { exact: false })).toBeVisible();
+    await expect(page.locator('.summary-cards')).toContainText('Observed improved');
+    await expect(page.locator('.summary-cards')).toContainText('Observed regressed');
+    await expect(page.getByText('not statistically established improvements or regressions for individual cases.', { exact: false })).toBeVisible();
+    await expect(page.getByText('Coverage shows n eligible references', { exact: false })).toBeVisible();
     await expect(page.getByText('How to use these charts', { exact: true })).toHaveCount(0);
     await expect(page.getByText('Excluded cases', { exact: true })).toHaveCount(0);
     for (const text of [
