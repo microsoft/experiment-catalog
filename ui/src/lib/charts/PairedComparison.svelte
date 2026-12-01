@@ -148,6 +148,7 @@
   let sharedRefs = $derived(Object.keys(fromResults).filter((ref) => Object.hasOwn(toResults, ref)).length);
   let fromOnly = $derived(Object.keys(fromResults).length - sharedRefs);
   let toOnly = $derived(Object.keys(toResults).length - sharedRefs);
+  let totalRefs = $derived(sharedRefs + fromOnly + toOnly);
 
   const format = (value: number | null | undefined, name = metric, signed = false) =>
     value == null ? "\u2014" : `${signed && value > 0 ? "+" : ""}${formatMetricValue(value, definitions[name]?.tags, formatNumber, { allowNegative: true })}`;
@@ -271,7 +272,7 @@
         </details>
       {/if}
       <div class="summary-cards">
-        <div><span>Coverage (eligible/shared refs)</span><strong data-testid="paired-count">{pairs.length}/{sharedRefs}</strong></div>
+        <div><span>Coverage (eligible/total refs)</span><strong data-testid="paired-count">{pairs.length}/{totalRefs}</strong></div>
         {#if pairs.length}
           <div><span>Band changed</span><strong>{boundaries ? transitions.changed : "\u2014"}</strong></div>
           <div><span>Observed improved</span><strong class="good">{transitions.improved}</strong></div>
@@ -434,7 +435,7 @@
         {/if}
       {/if}
       <h3>Paired metric deltas</h3>
-      <p class="method">Coverage shows n eligible references with finite scores in both sets / all shared reference IDs.
+      <p class="method">Coverage shows n eligible references with finite scores in both sets / all distinct reference IDs in either set.
         Missing scores can change which cases support each metric.</p>
       <p class="method">95% reference-level bootstrap intervals estimate the mean paired change (To − From),
         not variation across full reruns. Inference and evaluator variability are not separately estimated.</p>
@@ -445,7 +446,7 @@
       </p>
       <div class="table-scroll">
         <table class="deltas">
-          <thead><tr><th scope="col">Metric</th><th scope="col">Mean Δ</th><th scope="col">95% CI low</th><th scope="col">95% CI high</th><th scope="col">Coverage (eligible/shared refs)</th></tr></thead>
+          <thead><tr><th scope="col">Metric</th><th scope="col">Mean Δ</th><th scope="col">95% CI low</th><th scope="col">95% CI high</th><th scope="col">Coverage (eligible/total refs)</th></tr></thead>
           <tbody>
             {#each summaries as row}
               <tr class:selected={row.metric === metric}>
@@ -453,7 +454,7 @@
                 <td>{format(row.mean, row.metric, true)}</td>
                 <td>{format(row.low, row.metric, true)}</td>
                 <td>{format(row.high, row.metric, true)}</td>
-                <td>{row.n}/{sharedRefs}</td>
+                <td>{row.n}/{totalRefs}</td>
               </tr>
             {/each}
           </tbody>

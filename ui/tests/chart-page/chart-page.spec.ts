@@ -634,7 +634,28 @@ test.describe('Chart page', () => {
     await expect(page.getByRole('region', { name: 'Transition matrix' }).getByRole('cell')).toHaveCount(16);
   });
 
-  test('paired coverage counts eligible/shared references per metric and updates with the selected pair', async ({ mockedPage: page }) => {
+  test('paired coverage includes unmatched references in the total', async ({ mockedPage: page }) => {
+    const from = makeResults('baseline', Array(104).fill(0.5));
+    const to = makeResults('set-a', Array(100).fill(0.75));
+    const byRef = (results: ReturnType<typeof makeResults>) =>
+      Object.fromEntries(results.map((result) => [result.ref, result]));
+    await page.route('**/compare-by-ref', (route) => {
+      const set = new URL(route.request().url()).pathname.split('/sets/')[1].split('/')[0];
+      return route.fulfill({ json: {
+        ...data.comparisonByRef,
+        experiment_set: { ...data.comparisonByRef.experiment_set, set, results: byRef(set === 'baseline' ? from : to) },
+        experiment_baseline: { ...data.comparisonByRef.experiment_baseline, results: byRef(from) },
+      } });
+    });
+    await page.locator('#chart-select').selectOption('paired');
+    await expect(page.getByTestId('paired-count')).toHaveText('100/104');
+    await expect(page.locator('.summary-cards')).toContainText('Coverage (eligible/total refs)');
+    await expect(page.locator('.deltas').getByRole('row', { name: /^accuracy/ }).getByRole('cell').last()).toHaveText('100/104');
+    await page.getByRole('button', { name: 'Swap sets' }).click();
+    await expect(page.getByTestId('paired-count')).toHaveText('100/104');
+  });
+
+  test('paired coverage counts eligible/total references per metric and updates with the selected pair', async ({ mockedPage: page }) => {
     const from = makeResults('baseline', [0.2, 0.4, 0.6, 0.8]).map((result) => ({
       ...result,
       metrics: { ...result.metrics, unscored: { count: 100, value: 0.5 } },
@@ -663,32 +684,32 @@ test.describe('Chart page', () => {
     });
     await page.locator('#chart-select').selectOption('paired');
     const coverage = page.getByTestId('paired-count');
-    await expect(coverage).toHaveText('2/3');
+    await expect(coverage).toHaveText('2/5');
     const table = page.locator('.deltas');
-    await expect(table.getByRole('columnheader', { name: 'Coverage (eligible/shared refs)', exact: true })).toBeVisible();
+    await expect(table.getByRole('columnheader', { name: 'Coverage (eligible/total refs)', exact: true })).toBeVisible();
     const metricCoverage = (name: string) => table.getByRole('row', { name: new RegExp(`^${name}`) }).getByRole('cell').last();
-    await expect(metricCoverage('accuracy')).toHaveText('2/3');
-    await expect(metricCoverage('latency')).toHaveText('1/3');
-    await expect(metricCoverage('unscored')).toHaveText('0/3');
+    await expect(metricCoverage('accuracy')).toHaveText('2/5');
+    await expect(metricCoverage('latency')).toHaveText('1/5');
+    await expect(metricCoverage('unscored')).toHaveText('0/5');
     await page.getByText('Excluded cases', { exact: true }).click();
     await expect(page.getByRole('region', { name: 'Paired comparison' })).toContainText('Only in From: 1; only in To: 1');
     await expect(page.getByRole('region', { name: 'Paired comparison' })).toContainText('matching refs without a finite score on both sides for accuracy: 1');
 
     await page.locator('#metric-select').selectOption('latency');
-    await expect(coverage).toHaveText('1/3');
+    await expect(coverage).toHaveText('1/5');
     await page.locator('#metric-select').selectOption('unscored');
-    await expect(coverage).toHaveText('0/3');
+    await expect(coverage).toHaveText('0/5');
     await expect(page.getByText('No paired numeric values', { exact: false })).toBeVisible();
     await expect(table).toBeVisible();
     await page.getByLabel('To set', { exact: true }).selectOption(JSON.stringify(['alpha-project', 'exp-001', 'set-b']));
-    await expect(coverage).toHaveText('0/4');
-    await expect(metricCoverage('accuracy')).toHaveText('4/4');
-    await expect(metricCoverage('latency')).toHaveText('4/4');
-    await expect(metricCoverage('unscored')).toHaveText('0/4');
+    await expect(coverage).toHaveText('0/5');
+    await expect(metricCoverage('accuracy')).toHaveText('4/5');
+    await expect(metricCoverage('latency')).toHaveText('4/5');
+    await expect(metricCoverage('unscored')).toHaveText('0/5');
     await page.locator('#metric-select').selectOption('accuracy');
-    await expect(coverage).toHaveText('4/4');
+    await expect(coverage).toHaveText('4/5');
     await page.getByRole('button', { name: 'Swap sets' }).click();
-    await expect(coverage).toHaveText('4/4');
+    await expect(coverage).toHaveText('4/5');
   });
 
   test('paired ref filtering reaches the aggregation API and reports unmatched refs', async ({ mockedPage: page }) => {
@@ -724,7 +745,7 @@ test.describe('Chart page', () => {
     fail = false;
     await page.getByRole('button', { name: 'Retry', exact: true }).click();
     await expect(page.getByText('No paired numeric values', { exact: false })).toBeVisible();
-    await expect(page.getByTestId('paired-count')).toHaveText('0/0');
+    await expect(page.getByTestId('paired-count')).toHaveText('0/2');
     await page.getByText('Excluded cases', { exact: true }).click();
     await expect(page.getByRole('region', { name: 'Paired comparison' })).toContainText('Only in From: 1; only in To: 1');
     await expect(page.locator('.sankey')).toHaveCount(0);

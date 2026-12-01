@@ -173,12 +173,13 @@ The paired metric selector reflects the selected sets' per-reference metrics,
 including custom metrics absent from raw results or whole-set aggregates.
 
 - The metric table shows each metric's mean paired **To − From** change,
-  95% confidence interval, and **Coverage (eligible/shared refs)**, such as
-  `87/100`. The selected chart shows the same coverage, including `0/shared`
+  95% confidence interval, and **Coverage (eligible/total refs)**, such as
+  `100/104`. The selected chart shows the same coverage, including `0/total`
   when no scores qualify. Eligible references have finite scores in both sets;
-  shared references are all reference IDs present in both sets, regardless of
-  score availability. Missing scores can change which cases support each
-  metric; unmatched references remain listed under **Excluded cases**.
+  total references are all distinct reference IDs present in either set,
+  including unmatched references and those with missing scores. Active filters
+  apply before counting. Missing scores can change which cases support each
+  metric; unmatched-reference details remain under **Excluded cases**.
   These are means of reference-level changes, not necessarily changes in the
   whole-set aggregate (for example, totals or micro-averaged scores).
 - Confidence intervals use the 2.5th and 97.5th percentiles of 2,000 deterministic
