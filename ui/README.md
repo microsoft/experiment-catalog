@@ -142,6 +142,86 @@ Descriptions are presentation metadata only. They help users understand what a
 metric means, but they do not affect metric submission requirements, stored
 results, aggregation behavior, or analysis semantics.
 
+## Chart Annotations
+
+Distribution-chart permutation labels show only set-level annotations (annotation
+records without a reference ID). Annotations attached to individual results are
+not shown on the axis. Reference filtering restricts plotted values without
+removing the set's annotations.
+
+## Paired Comparison Charts
+
+Open an experiment's **charts**, then choose **paired comparison** from the
+Chart menu. Distribution remains the default. Choose **From set**, **To set**,
+and a metric; the swap button reverses the comparison. The active experiment
+baseline (or comparison-target override) is the default From set. Project
+baselines and the current experiment's sets are also available, identified by
+their full project/experiment/set paths.
+
+Usage guidance appears alongside the relevant controls, transition matrix,
+Sankey, and metric table. **Excluded cases** appears
+only when some cases cannot be paired; expand it for the counts.
+
+The view pairs the catalog's existing per-reference aggregates by reference ID,
+not row position. Repeated iterations are aggregated by the API before pairing,
+including custom aggregate functions; iteration numbers are not paired.
+n counts matched references, not iterations. Active tag filters and reference
+boundaries apply through that same API. Unmatched refs and missing/non-finite
+metric values are excluded and reported, with a separate eligible sample size
+for every metric. Each eligible reference has equal weight.
+The paired metric selector reflects the selected sets' per-reference metrics,
+including custom metrics absent from raw results or whole-set aggregates.
+
+- The metric table shows each metric's mean paired **To − From** change,
+  95% confidence interval, and **Coverage (eligible/total refs)**, such as
+  `100/104`. The selected chart shows the same coverage, including `0/total`
+  when no scores qualify. Eligible references have finite scores in both sets;
+  total references are all distinct reference IDs present in either set,
+  including unmatched references and those with missing scores. Active filters
+  apply before counting. Missing scores can change which cases support each
+  metric; unmatched-reference details remain under **Excluded cases**.
+  These are means of reference-level changes, not necessarily changes in the
+  whole-set aggregate (for example, totals or micro-averaged scores).
+- Confidence intervals use the 2.5th and 97.5th percentiles of 2,000 deterministic
+  bootstrap resamples of the reference pairs. Fewer than two pairs has no
+  interval; constant changes have zero-width intervals. These are exploratory,
+  unadjusted intervals, not a significance test or correction for comparing
+  many metrics. Small or constant samples can give unreliable intervals.
+  These reference-level intervals estimate the mean paired change, not the
+  variation expected across full reruns. Inference and evaluator variability
+  are not separately estimated.
+- The transition matrix and Sankey use identical named score bands and counts.
+  The matrix labels the column axis **To: [set] →** and the row axis
+  **From: [set] ↓**; hover a set name for its full project/experiment/set path.
+  Edit each row's label and numeric **Starts at** value; names appear in matrix
+  headers, Sankey legends, and tooltips, with ranges retained for context.
+  The first band covers all scores below the next band's start. Later bands
+  include their starting value; starts must be finite and strictly increasing,
+  and labels must be nonempty and unique. Displayed boundaries preserve numeric
+  precision in raw metric units (milliseconds for elapsed-time metrics).
+  Add or remove rows for 2–6 bands.
+  Drag a row's leading grab handle to reorder bands by starting score after
+  adding a band; labels and starts move together. Keyboard users can focus a
+  handle and use the Up/Down arrow keys. The first, unbounded-low band stays fixed.
+  Defaults are Low/Medium/High with starts `0.5, 0.8` for a defined
+  0–1 scale; other scales split their defined (or jointly observed) range into
+  thirds. Bands are descriptive, not inferred correctness labels. Reset
+  restores defaults for the selected metric. Names and starts remain scoped to
+  each metric while the paired chart is open; they do not update metric definitions.
+  Matrix cells have a light green tint for a better band, yellow for the same
+  band, and red for a worse band, respecting `lower-is-better`. Tint intensity
+  is fixed, not a second encoding of the count; tooltips identify the outcome.
+  Matching colored badges above the matrix total the cases in better, same,
+  and worse bands. These sum the matrix cells, not the exact-score win counts.
+- **Observed improved/regressed** counts compare exact per-reference aggregate
+  changes and respect the `lower-is-better` definition tag. They are not
+  statistically established improvements or regressions for individual cases.
+  They are distinct from **Band changed**:
+  an improvement can remain in the same band. Sankey ribbons are colored by
+  their source band; the legend lists each band's From and To counts.
+
+These charts are read-only and do not write stored statistics or change baselines.
+
 ## Data And File Access
 
 The experiment page's **download** dialog provides three data-access workflows:
