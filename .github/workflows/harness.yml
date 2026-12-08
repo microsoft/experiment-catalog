@@ -24,5 +24,14 @@ jobs:
         with:
           node-version: "20"
 
+      - name: Setup Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
       - name: Run harness pipeline
         run: make ci
+
+      - name: Model-check TLA+ specs
+        run: make formal

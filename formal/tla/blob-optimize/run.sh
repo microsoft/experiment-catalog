@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Model-check the blob optimize protocol with TLC.
+# Usage: ./run.sh                 # run every MC_*.cfg, print a summary
+#        ./run.sh 1_lost_write    # run one model and print the full trace
+#        ./run.sh --check         # CI gate: results must match expected.txt and
+#                                 # the modelled C# must match code.fingerprint
+set -euo pipefail
+cd "$(dirname "$0")"
+
+TLA_VERSION="1.7.4"
+TLA_SHA256="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+JAR=".tools/tla2tools-${TLA_VERSION}.jar"
+
+if [[ ! -f "$JAR" ]]; then
+  mkdir -p .tools
+  curl -fsSL -o "$JAR.tmp" "https://github.com/tlaplus/tlaplus/releases/download/v${TLA_VERSION}/tla2tools.jar"
+  actual="$( (sha256sum "$JAR.tmp" 2>/dev/null || shasum -a 256 "$JAR.tmp") | cut -d' ' -f1)"
+  if [[ "$actual" != "$TLA_SHA256" ]]; then
+    echo "tla2tools.jar checksum mismatch: expected $TLA_SHA256, got $actual" >&2
+    rm -f "$JAR.tmp"
+    exit 1
+  fi
+  mv "$JAR.tmp" "$JAR"
+fi
+
+# TLC drops BlobOptimize_TTrace_* files next to the spec on violation; remove them.
+tlc() {
+  local rc=0
+  java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -workers auto -deadlock \
+    -metadir .tools/states -config "MC_$1.cfg" BlobOptimize.tla || rc=$?
+  rm -f BlobOptimize_TTrace_*
+  return "$rc"
+}
+
+# Prints PASS, the name of the violated invariant, or ERROR.
+result_of() {
+  local out
+  out="$(tlc "$1" 2>&1 || true)"
+  if grep -q "Model checking completed. No error has been found" <<<"$out"; then
+    echo PASS
+  elif grep -qE 'Invariant [A-Za-z0-9]+ is violated' <<<"$out"; then
+    grep -oE 'Invariant [A-Za-z0-9]+ is violated' <<<"$out" | head -1 | awk '{print $2}'
+  else
+    echo ERROR
+    echo "$out" >&2
+  fi
+}
+
+if [[ "${1:-}" == "--check" ]]; then
+  failures=0
+  printf "%-20s %-20s %-20s\n" MODEL EXPECTED ACTUAL
+  while read -r name expected _; do
+    [[ -z "$name" || "$name" == \#* ]] && continue
+    [[ -f "MC_$name.cfg" ]] || { echo "missing MC_$name.cfg" >&2; failures=$((failures + 1)); continue; }
+    actual="$(result_of "$name")"
+    mark="ok"
+    if [[ "$actual" != "$expected" ]]; then mark="MISMATCH"; failures=$((failures + 1)); fi
+    printf "%-20s %-20s %-20s %s\n" "$name" "$expected" "$actual" "$mark"
+  done < expected.txt
+  for cfg in MC_*.cfg; do
+    name="${cfg#MC_}"; name="${name%.cfg}"
+    if ! grep -qE "^${name}[[:space:]]" expected.txt; then
+      echo "$cfg has no entry in expected.txt" >&2; failures=$((failures + 1))
+    fi
+  done
+  if ! python3 fingerprint.py --check; then failures=$((failures + 1)); fi
+  if [[ "$failures" -gt 0 ]]; then
+    echo
+    echo "TLA+ check failed. See formal/tla/blob-optimize/README.md (\"When CI fails\")."
+    exit 1
+  fi
+  echo "TLA+ check passed."
+  exit 0
+fi
+
+if [[ $# -gt 0 ]]; then
+  tlc "$1"
+  exit 0
+fi
+
+printf "%-20s %s\n" MODEL RESULT
+for cfg in MC_*.cfg; do
+  name="${cfg#MC_}"; name="${name%.cfg}"
+  printf "%-20s %s\n" "$name" "$(result_of "$name")"
+done
