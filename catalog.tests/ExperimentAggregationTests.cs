@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Catalog;
+using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace Catalog.Tests;
@@ -93,6 +94,32 @@ public class ExperimentAggregationTests
         Assert.Equal((decimal)expected, metric.Value);
         Assert.Equal(configuredFunction, definitions[key].AggregateFunction);
         if (expected == 1.5) Assert.Equal(0.5m, metric.Normalized);
+    }
+
+    [Fact]
+    public void Aggregate_ExposesResolvedFunctionWithoutChangingDefinitionsOrRawMetrics()
+    {
+        var raw = new Metric { Value = 0.25m };
+        var experiment = new Experiment
+        {
+            Name = "exp",
+            Hypothesis = "test",
+            MetricDefinitions = CreateDefinitions("cost", AggregateFunctions.Default),
+            Results =
+            [
+                new Result { Set = "set-a", Ref = "q1", Metrics = new() { ["cost"] = raw } },
+            ],
+        };
+
+        var aggregate = experiment.AggregateSet("set-a")!.Metrics!["cost"];
+        var perRef = experiment.AggregateSetByRef("set-a")!["q1"].Metrics!["cost"];
+        var iteration = Assert.Single(experiment.AggregateSetByEachResult("set-a")!).Metrics!["cost"];
+
+        Assert.Equal("Cost", (string?)JObject.FromObject(aggregate)["aggregate_function"]);
+        Assert.Equal("Cost", (string?)JObject.FromObject(perRef)["aggregate_function"]);
+        Assert.Equal("Cost", (string?)JObject.FromObject(iteration)["aggregate_function"]);
+        Assert.Null(JObject.FromObject(raw)["aggregate_function"]);
+        Assert.Equal(AggregateFunctions.Default, experiment.MetricDefinitions["cost"].AggregateFunction);
     }
 
     [Fact]

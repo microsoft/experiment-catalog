@@ -111,7 +111,12 @@ results through the catalog API or Python client.
   The UI removes mismatched, malformed, or legacy unscoped ref filters on URL
   load and navigation, without resetting other display options or tag filters.
 - Aggregate comparison metric DTOs can include response-only metadata fields
-  such as `unique_refs`, `wins`, and `ties`.
+  such as `aggregate_function`, `unique_refs`, `wins`, and `ties`.
+  Built-in reduced metrics expose their resolved `aggregate_function` on set,
+  per-ref, and iteration responses without modifying stored definitions or raw
+  metrics. The renderer uses it when no explicit function is configured.
+  Statistics eligibility uses the resolved per-ref functions on both sides,
+  requiring a consistent Average or AverageByRef function and honoring `no-p`.
 - Paired comparison charts consume `compare-by-ref` aggregates rather than
   re-aggregating raw iterations in the browser. The UI joins finite metric
   values by ref, computes equally weighted paired changes and deterministic

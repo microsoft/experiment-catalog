@@ -468,6 +468,7 @@ public class Experiment()
             x =>
             {
                 var metric = this.Reduce(x.Key, x.Value, source, out var aggregateFunction);
+                metric.AggregateFunction = aggregateFunction;
                 metric.UniqueRefs = source
                     .Where(result =>
                         !string.IsNullOrEmpty(result.Ref) &&
@@ -568,7 +569,8 @@ public class Experiment()
                     metric.Key,
                     new List<Metric> { metric.Value },
                     new List<Result> { result },
-                    out _);
+                    out var aggregateFunction);
+                reduced.AggregateFunction = aggregateFunction;
                 result.Metrics[metric.Key] = reduced;
             }
         }

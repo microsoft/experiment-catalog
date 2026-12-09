@@ -1,6 +1,45 @@
 import { test, expect } from '../fixtures';
 import * as data from '../mocks/data';
 
+for (const aggregateFunction of ['Cost', 'Count']) {
+  for (const definitionFunction of [undefined, 'Default', 'Average']) {
+    test(`resolved ${aggregateFunction} rendering with ${definitionFunction ?? 'missing'} definition`, async ({ mockedPage: page }) => {
+      const metric = aggregateFunction === 'Cost' ? 'cost' : 'request_count';
+      const baseline = {
+        ...data.baselineResult,
+        metrics: { [metric]: { value: 1, aggregate_function: aggregateFunction } },
+      };
+      const candidate = {
+        ...data.setAResult,
+        metrics: { [metric]: { value: 12.5, aggregate_function: aggregateFunction } },
+      };
+      const comparison = {
+        ...data.comparison,
+        metric_definitions: definitionFunction
+          ? { [metric]: { name: metric, aggregate_function: definitionFunction, tags: [] } }
+          : {},
+        project_baseline: { ...data.comparison.project_baseline, result: baseline },
+        experiment_baseline: { ...data.comparison.experiment_baseline, result: baseline },
+        sets: [{ ...data.comparison.sets[0], result: candidate }],
+      };
+      await page.route(/\/compare(?:\?|$)/, (route) => route.fulfill({ json: comparison }));
+
+      await page.goto('/?project=alpha-project&experiment=exp-001');
+
+      const row = page.locator('tr').filter({ has: page.locator('td.label', { hasText: metric }) });
+      const value = row.locator('.value').last();
+      if (definitionFunction === 'Average') {
+        await expect(value).toHaveText('12.500');
+        await expect(row.locator('.diff').last()).toBeVisible();
+      } else {
+        await expect(value).toHaveText(aggregateFunction === 'Cost' ? '$12.50' : '13');
+        await expect(row.locator('.diff')).toHaveCount(0);
+        await expect(row.locator('svg')).toHaveCount(0);
+      }
+    });
+  }
+}
+
 /**
  * Visual snapshot tests for ComparisonTableMetric rendering.
  *
