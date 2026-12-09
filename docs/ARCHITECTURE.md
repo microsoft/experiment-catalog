@@ -27,6 +27,26 @@ results through the catalog API or Python client.
 - Convert to internal typed models (`catalog/models/`) before crossing module boundaries.
 - Keep boundary transformation logic centralized and testable.
 - Storage records use `StorageRecord` for serialization to Azure Blob storage.
+- `AppendBlobCompaction` owns the append-blob compaction/recovery protocol.
+  Normal result writes remain native concurrent appends. Compaction takes a
+  renewable 60-second lease on a durable `.compaction/<experiment>-compaction.json` control
+  blob and an infinite lease on the canonical append blob. The control record
+  stores recovery phases and candidate source lease IDs before lease changes.
+  A recovery owner changes the source lease ID to fence the previous owner;
+  it never breaks the source lease or opens a write window during restoration.
+  A unique recovery append blob is validated by byte length, SHA-256, ETag,
+  and metadata before the canonical blob is reinitialized under its lease.
+  The source is not deleted. The `restored` phase is durable before lease
+  release, so recovery after an ambiguous release cannot replay old data over
+  newly accepted results. Completed backup cleanup is retried independently.
+  Recovery discovery uses control blobs rather than loading experiment data
+  and runs even when scheduled optimization is disabled.
+- Experiment reads reject active compaction and leased sources with retryable
+  409 responses. Downloads are buffered with an ETag condition before returning
+  data; disk cache entries are published by atomic rename only after a complete
+  conditioned read. A read already in flight can finish with its original
+  complete generation or receive 409, but cannot publish partial restored data.
+  This intentionally buffers raw downloads, unlike the former streaming path.
 - An `x: "X"` record with a `set` name is an append-only set tombstone.
   `AzureBlobStorageService` parses it separately from result (`R`) and
   statistics (`P`) records; `Experiment.Sets` excludes tombstoned names while
