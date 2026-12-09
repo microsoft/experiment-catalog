@@ -15,7 +15,7 @@ using Newtonsoft.Json;
 
 namespace Catalog;
 
-internal sealed class AppendBlobCompaction(ILogger logger)
+internal sealed class AppendBlobCompaction(ILogger logger, BlobCompactionOwnership ownership)
 {
     internal const string StatePrefix = ".compaction/";
     internal const string StateSuffix = "-compaction.json";
@@ -28,6 +28,8 @@ internal sealed class AppendBlobCompaction(ILogger logger)
 
     private sealed class State
     {
+        [JsonIgnore]
+        public ETag? ETag { get; set; }
         public int Version { get; set; } = 1;
         public string Phase { get; set; } = Complete;
         public string RunId { get; set; } = Guid.NewGuid().ToString("N");
@@ -80,7 +82,7 @@ internal sealed class AppendBlobCompaction(ILogger logger)
             if (!await source.ExistsAsync(cancellationToken)) throw new HttpException(404, "experiment not found.");
             try
             {
-                await SaveAsync(control, new State(), null, cancellationToken);
+                await SaveAsync(control, new State(), cancellationToken);
             }
             catch (RequestFailedException exception) when (exception.Status is 409 or 412)
             {
@@ -88,39 +90,32 @@ internal sealed class AppendBlobCompaction(ILogger logger)
             }
         }
 
-        var owner = control.GetBlobLeaseClient(Guid.NewGuid().ToString());
-        try
-        {
-            await owner.AcquireAsync(TimeSpan.FromSeconds(60), cancellationToken: cancellationToken);
-        }
-        catch (RequestFailedException exception) when (IsContention(exception))
-        {
-            throw Conflict();
-        }
-
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         string? runId = null;
-        var heartbeat = RenewOwnerAsync(owner, lifetime, () => runId);
         try
         {
-            var token = lifetime.Token;
-            var record = await control.DownloadContentAsync(new BlobDownloadOptions
-            {
-                Conditions = new BlobRequestConditions { LeaseId = owner.LeaseId },
-            }, token);
+            var token = cancellationToken;
+            var record = await control.DownloadContentAsync(token);
             var state = JsonConvert.DeserializeObject<State>(record.Value.Content.ToString())
                 ?? throw new InvalidDataException("compaction state is missing.");
+            state.ETag = record.Value.Details.ETag;
             runId = state.RunId;
             if (state.Version != 1 || state.Phase is not (Complete or Preparing or Prepared or Restoring or Restored) ||
                 !record.Value.Details.Metadata.TryGetValue("phase", out var recordedPhase) || recordedPhase != state.Phase)
                 throw new InvalidDataException("unsupported compaction recovery state; no data was modified.");
             if (state.Phase == Complete)
             {
-                await CleanupAsync(container, control, owner.LeaseId, state, token);
+                var properties = await source.GetPropertiesAsync(cancellationToken: token);
+                if (properties.Value.LeaseStatus == LeaseStatus.Locked)
+                {
+                    var lease = await FenceSourceAsync(source, control, state, token);
+                    await lease.ReleaseAsync(cancellationToken: token);
+                    Log("orphan_recovered", state, container, experiment);
+                }
+                await CleanupAsync(container, control, state, token);
                 if (recoveryOnly || state.RecoveryName is not null || state.RetiredCopies.Count > 0) return;
-                state = new State { Phase = Preparing };
+                state = new State { Phase = Preparing, LeaseIds = state.LeaseIds, ETag = state.ETag };
                 runId = state.RunId;
-                await SaveAsync(control, state, owner.LeaseId, token);
+                await SaveAsync(control, state, token);
             }
             Log("start", state, container, experiment);
 
@@ -131,13 +126,13 @@ internal sealed class AppendBlobCompaction(ILogger logger)
                 var properties = await source.GetPropertiesAsync(cancellationToken: token);
                 if (properties.Value.LeaseStatus == LeaseStatus.Locked)
                 {
-                    var lease = await FenceSourceAsync(source, control, owner.LeaseId, state, token);
+                    var lease = await FenceSourceAsync(source, control, state, token);
                     await lease.ReleaseAsync(cancellationToken: token);
                 }
             }
             else
             {
-                var lease = await FenceSourceAsync(source, control, owner.LeaseId, state, token);
+                var lease = await FenceSourceAsync(source, control, state, token);
                 if (state.Phase == Preparing)
                 {
                     var properties = (await source.GetPropertiesAsync(
@@ -155,8 +150,8 @@ internal sealed class AppendBlobCompaction(ILogger logger)
                     };
                     state.Length = properties.ContentLength;
                     if (state.RecoveryName is not null) state.RetiredCopies.Add(state.RecoveryName);
-                    state.RecoveryName = experiment + "-optimizing-" + Guid.NewGuid().ToString("N") + ".jsonl";
-                    await SaveAsync(control, state, owner.LeaseId, token);
+                    state.RecoveryName = StatePrefix + experiment + "-optimizing-" + Guid.NewGuid().ToString("N") + ".jsonl";
+                    await SaveAsync(control, state, token);
                     var backup = container.GetAppendBlobClient(state.RecoveryName);
                     await backup.CreateAsync(new AppendBlobCreateOptions
                     {
@@ -169,7 +164,7 @@ internal sealed class AppendBlobCompaction(ILogger logger)
                     state.RecoveryETag = backupProperties.ETag.ToString();
                     await VerifyAsync(backup, state, token);
                     state.Phase = Prepared;
-                    await SaveAsync(control, state, owner.LeaseId, token);
+                    await SaveAsync(control, state, token);
                     Log("prepared", state, container, experiment);
                 }
 
@@ -178,7 +173,7 @@ internal sealed class AppendBlobCompaction(ILogger logger)
                 var recovery = container.GetAppendBlobClient(state.RecoveryName);
                 await VerifyAsync(recovery, state, token);
                 state.Phase = Restoring;
-                await SaveAsync(control, state, owner.LeaseId, token);
+                await SaveAsync(control, state, token);
                 Log("restoring", state, container, experiment);
 
                 // Put Blob reinitializes the append blob without deleting it or
@@ -192,15 +187,15 @@ internal sealed class AppendBlobCompaction(ILogger logger)
                 await CopyAsync(recovery, source, new ETag(state.RecoveryETag), lease.LeaseId, token);
                 await VerifyAsync(source, state, token, matchRecoveryETag: false);
                 state.Phase = Restored;
-                await SaveAsync(control, state, owner.LeaseId, token);
+                await SaveAsync(control, state, token);
                 Log("restored", state, container, experiment);
                 await lease.ReleaseAsync(cancellationToken: token);
             }
 
             state.Phase = Complete;
-            await SaveAsync(control, state, owner.LeaseId, token);
+            await SaveAsync(control, state, token);
             Log("success", state, container, experiment);
-            await CleanupAsync(container, control, owner.LeaseId, state, token);
+            await CleanupAsync(container, control, state, token);
         }
         catch (RequestFailedException exception) when (IsContention(exception))
         {
@@ -212,50 +207,16 @@ internal sealed class AppendBlobCompaction(ILogger logger)
                 "compaction.failure", runId, Activity.Current?.TraceId.ToString(), container.Name, experiment);
             throw;
         }
-        finally
-        {
-            // Only the renewable control lease is released here. A damaged source
-            // stays infinitely leased until a recovery owner has restored it.
-            lifetime.Cancel();
-            await heartbeat;
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            try
-            {
-                await owner.ReleaseAsync(cancellationToken: timeout.Token);
-            }
-            catch (Exception exception) when (exception is RequestFailedException or OperationCanceledException)
-            {
-                logger.LogWarning("event_name={event_name} run_id={run_id} trace_id={trace_id}",
-                    "compaction.owner_release_pending", runId, Activity.Current?.TraceId.ToString());
-            }
-        }
     }
 
-    private async Task RenewOwnerAsync(BlobLeaseClient owner, CancellationTokenSource lifetime, Func<string?> runId)
+    private async Task SaveAsync(BlobClient control, State state, CancellationToken cancellationToken)
     {
-        try
+        await ownership.EnsureHeldAsync();
+        var result = await control.UploadAsync(BinaryData.FromString(JsonConvert.SerializeObject(state)), new BlobUploadOptions
         {
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(20));
-            while (await timer.WaitForNextTickAsync(lifetime.Token))
-                await owner.RenewAsync(cancellationToken: lifetime.Token);
-        }
-        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
-        {
-        }
-        catch (Exception)
-        {
-            logger.LogWarning("event_name={event_name} run_id={run_id} trace_id={trace_id}",
-                "compaction.owner_lost", runId(), Activity.Current?.TraceId.ToString());
-            lifetime.Cancel();
-        }
-    }
-
-    private static Task SaveAsync(BlobClient control, State state, string? owner, CancellationToken cancellationToken) =>
-        control.UploadAsync(BinaryData.FromString(JsonConvert.SerializeObject(state)), new BlobUploadOptions
-        {
-            Conditions = owner is null
+            Conditions = state.ETag is null
                 ? new BlobRequestConditions { IfNoneMatch = ETag.All }
-                : new BlobRequestConditions { LeaseId = owner },
+                : new BlobRequestConditions { IfMatch = state.ETag },
             Metadata = new Dictionary<string, string>
             {
                 ["phase"] = state.Phase,
@@ -263,8 +224,10 @@ internal sealed class AppendBlobCompaction(ILogger logger)
             },
             HttpHeaders = new BlobHttpHeaders { ContentType = "application/json" },
         }, cancellationToken);
+        state.ETag = result.Value.ETag;
+    }
 
-    private async Task CleanupAsync(BlobContainerClient container, BlobClient control, string owner, State state, CancellationToken token)
+    private async Task CleanupAsync(BlobContainerClient container, BlobClient control, State state, CancellationToken token)
     {
         if (state.RecoveryName is null && state.RetiredCopies.Count == 0) return;
         try
@@ -277,7 +240,7 @@ internal sealed class AppendBlobCompaction(ILogger logger)
             foreach (var retired in state.RetiredCopies)
                 await container.GetBlobClient(retired).DeleteIfExistsAsync(cancellationToken: token);
             state.RetiredCopies.Clear();
-            await SaveAsync(control, state, owner, token);
+            await SaveAsync(control, state, token);
         }
         catch (Exception exception) when (exception is RequestFailedException or OperationCanceledException or IOException)
         {
@@ -286,15 +249,40 @@ internal sealed class AppendBlobCompaction(ILogger logger)
         }
     }
 
-    private static async Task<BlobLeaseClient> FenceSourceAsync(
-        AppendBlobClient source, BlobClient control, string owner, State state, CancellationToken cancellationToken)
+    internal async Task CleanupOrphansAsync(BlobContainerClient container, CancellationToken cancellationToken)
+    {
+        await foreach (var blob in container.GetBlobsAsync(BlobTraits.None, BlobStates.None, StatePrefix, cancellationToken))
+        {
+            var name = blob.Name[StatePrefix.Length..];
+            var separator = name.LastIndexOf("-optimizing-", StringComparison.Ordinal);
+            if (separator <= 0 || !name.EndsWith(".jsonl", StringComparison.Ordinal) ||
+                !Guid.TryParseExact(name[(separator + 12)..^6], "N", out _)) continue;
+            var source = container.GetBlobClient(name[..separator] + ".jsonl");
+            try
+            {
+                var properties = await source.GetPropertiesAsync(cancellationToken: cancellationToken);
+                if (properties.Value.LeaseStatus == LeaseStatus.Locked) continue;
+                await ownership.EnsureHeldAsync();
+                await container.GetBlobClient(blob.Name).DeleteIfExistsAsync(
+                    conditions: new BlobRequestConditions { IfMatch = blob.Properties.ETag },
+                    cancellationToken: cancellationToken);
+            }
+            catch (RequestFailedException exception) when (exception.Status == 404 || IsContention(exception))
+            {
+                // Preserve copies with missing sources or changed generations.
+            }
+        }
+    }
+
+    private async Task<BlobLeaseClient> FenceSourceAsync(
+        AppendBlobClient source, BlobClient control, State state, CancellationToken cancellationToken)
     {
         var previous = state.LeaseIds.ToArray();
         var next = Guid.NewGuid().ToString();
         // Persist both sides of a lease change before sending it: a lost response
         // or a crash cannot leave recovery unable to identify the active lease.
         state.LeaseIds.Insert(0, next);
-        await SaveAsync(control, state, owner, cancellationToken);
+        await SaveAsync(control, state, cancellationToken);
         var lease = source.GetBlobLeaseClient(next);
         try
         {
@@ -317,8 +305,7 @@ internal sealed class AppendBlobCompaction(ILogger logger)
             }
             if (!changed) throw Conflict();
         }
-        state.LeaseIds = [next];
-        await SaveAsync(control, state, owner, cancellationToken);
+        await SaveAsync(control, state, cancellationToken);
         return lease;
     }
 

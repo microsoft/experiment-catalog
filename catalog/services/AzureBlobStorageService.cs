@@ -208,7 +208,7 @@ public class AzureBlobStorageService(
             BlobContainerTraits.Metadata,
             cancellationToken: cancellationToken))
         {
-            if (blobContainerItem.Properties.Metadata.TryGetValue("exp_catalog_type", out var type) && type == "project")
+            if (blobContainerItem.Properties.Metadata?.TryGetValue("exp_catalog_type", out var type) == true && type == "project")
             {
                 projects.Add(ProjectFromMetadata(blobContainerItem.Name, blobContainerItem.Properties.Metadata));
             }
@@ -910,7 +910,8 @@ public class AzureBlobStorageService(
             logger.LogDebug("attempting to optimize project {p}, experiment {e}...", projectName, experimentName);
 
             var containerClient = await this.ConnectAsync(projectName, cancellationToken);
-            await new AppendBlobCompaction(logger).RunAsync(containerClient, experimentName, recoveryOnly: false, cancellationToken);
+            await using var ownership = await BlobCompactionOwnership.AcquireAsync(await ConnectAsync(cancellationToken), logger, cancellationToken);
+            await new AppendBlobCompaction(logger, ownership).RunAsync(containerClient, experimentName, recoveryOnly: false, ownership.Token);
 
             logger.LogDebug("successfully optimized project {p}, experiment {e}.", projectName, experimentName);
         }
@@ -935,6 +936,14 @@ public class AzureBlobStorageService(
 
     public async Task RecoverCompactionsAsync(CancellationToken cancellationToken = default)
     {
+        await using var ownership = await BlobCompactionOwnership.AcquireAsync(await ConnectAsync(cancellationToken), logger, cancellationToken);
+        await RecoverCompactionsAsync(ownership);
+    }
+
+    private async Task RecoverCompactionsAsync(BlobCompactionOwnership ownership)
+    {
+        var cancellationToken = ownership.Token;
+        var compaction = new AppendBlobCompaction(logger, ownership);
         var projects = await GetProjectsAsync(cancellationToken);
         foreach (var project in projects)
         {
@@ -942,13 +951,11 @@ public class AzureBlobStorageService(
             await foreach (var blob in container.GetBlobsAsync(BlobTraits.Metadata, BlobStates.None, null, cancellationToken))
             {
                 if (!blob.Name.StartsWith(AppendBlobCompaction.StatePrefix, StringComparison.Ordinal) ||
-                    !blob.Name.EndsWith(AppendBlobCompaction.StateSuffix, StringComparison.Ordinal) ||
-                    (blob.Metadata.TryGetValue("phase", out var phase) && phase == "complete" &&
-                     (!blob.Metadata.TryGetValue("cleanup_pending", out var cleanup) || cleanup != "true"))) continue;
+                    !blob.Name.EndsWith(AppendBlobCompaction.StateSuffix, StringComparison.Ordinal)) continue;
                 var experiment = blob.Name[AppendBlobCompaction.StatePrefix.Length..^AppendBlobCompaction.StateSuffix.Length];
                 try
                 {
-                    await new AppendBlobCompaction(logger).RunAsync(container, experiment, recoveryOnly: true, cancellationToken);
+                    await compaction.RunAsync(container, experiment, recoveryOnly: true, cancellationToken);
                 }
                 catch (HttpException exception) when (exception.StatusCode == 409)
                 {
@@ -961,6 +968,7 @@ public class AzureBlobStorageService(
                         project.Name, experiment);
                 }
             }
+            await compaction.CleanupOrphansAsync(container, cancellationToken);
         }
     }
 
@@ -985,6 +993,9 @@ public class AzureBlobStorageService(
 
     public async Task OptimizeAsync(CancellationToken cancellationToken = default)
     {
+        await using var ownership = await BlobCompactionOwnership.AcquireAsync(await ConnectAsync(cancellationToken), logger, cancellationToken);
+        cancellationToken = ownership.Token;
+        await RecoverCompactionsAsync(ownership);
         logger.LogDebug("starting optimize operation...");
 
         // look at each project
@@ -1004,9 +1015,10 @@ public class AzureBlobStorageService(
                 // optimize the experiment
                 try
                 {
-                    await this.OptimizeExperimentAsync(project.Name, experiment.Name, cancellationToken);
+                    var container = await ConnectAsync(project.Name, cancellationToken);
+                    await new AppendBlobCompaction(logger, ownership).RunAsync(container, experiment.Name, recoveryOnly: false, cancellationToken);
                 }
-                catch (Exception)
+                catch (Exception) when (!cancellationToken.IsCancellationRequested)
                 {
                     // still try and optimize other experiments
                 }

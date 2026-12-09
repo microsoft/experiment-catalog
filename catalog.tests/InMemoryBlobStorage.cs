@@ -83,12 +83,21 @@ internal sealed class InMemoryBlobStorage : HttpMessageHandler
     {
         if (request.Name.Length == 0)
         {
+            if (request.Method == "PUT" && query.GetValueOrDefault("restype") == "container")
+                return new HttpResponseMessage(HttpStatusCode.Created);
             if (request.Component == "list")
             {
                 if (!query.ContainsKey("restype"))
                     return Xml(new XElement("EnumerationResults",
                         new XAttribute("ServiceEndpoint", "http://127.0.0.1:10000/account"),
-                        new XElement("Containers", new XElement("Container",
+                        new XElement("Containers",
+                            Blobs.ContainsKey(".experiment-catalog-compaction")
+                                ? new XElement("Container", new XElement("Name", "$root"),
+                                    new XElement("Properties",
+                                        new XElement("Last-Modified", DateTimeOffset.UtcNow.ToString("R")),
+                                        new XElement("Etag", "\"1\"")))
+                                : null,
+                            new XElement("Container",
                             new XElement("Name", "project"),
                             new XElement("Properties",
                                 new XElement("Last-Modified", DateTimeOffset.UtcNow.ToString("R")),
@@ -106,7 +115,8 @@ internal sealed class InMemoryBlobStorage : HttpMessageHandler
                             new XElement("Last-Modified", DateTimeOffset.UtcNow.ToString("R")),
                             new XElement("Etag", pair.Value.ETag),
                             new XElement("Content-Length", pair.Value.Content.Length),
-                            new XElement("BlobType", pair.Value.Type)),
+                            new XElement("BlobType", pair.Value.Type),
+                            new XElement("LeaseStatus", pair.Value.Lease is null ? "unlocked" : "locked")),
                         new XElement("Metadata", pair.Value.Metadata.Select(metadata =>
                             new XElement(metadata.Key, metadata.Value)))))),
                     new XElement("NextMarker")));
