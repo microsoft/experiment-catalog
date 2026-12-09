@@ -19,10 +19,17 @@ FINGERPRINT = HERE / "code.fingerprint"
 
 # (file, member name or None for the whole file)
 MODELLED = [
+    ("catalog/services/AppendBlobCompaction.cs", None),
     ("catalog/services/AzureBlobStorageService.cs", "GetExperimentsAsync"),
+    ("catalog/services/AzureBlobStorageService.cs", "AddExperimentAsync"),
+    ("catalog/services/AzureBlobStorageService.cs", "SetExperimentDisplayAsync"),
+    ("catalog/services/AzureBlobStorageService.cs", "SetBaselineForExperiment"),
     ("catalog/services/AzureBlobStorageService.cs", "AddStorageRecord"),
-    ("catalog/services/AzureBlobStorageService.cs", "CopyAsync"),
+    ("catalog/services/AzureBlobStorageService.cs", "AppendRecordAsync"),
+    ("catalog/services/AzureBlobStorageService.cs", "LoadExperimentAsync"),
     ("catalog/services/AzureBlobStorageService.cs", "OptimizeExperimentAsync"),
+    ("catalog/services/AzureBlobStorageService.cs", "DownloadExperimentAsync"),
+    ("catalog/services/AzureBlobStorageService.cs", "RecoverCompactionsAsync"),
     ("catalog/services/AzureBlobStorageService.cs", "OptimizeAsync"),
     ("catalog/services/AzureBlobStorageMaintenanceService.cs", None),
     ("catalog/services/MaintenanceLock.cs", None),
