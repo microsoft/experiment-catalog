@@ -649,7 +649,7 @@ public class BlobCompactionTests
     internal static AzureBlobStorageService CreateService(BlobServiceClient client, Config? configuration = null)
     {
         var config = new TestConfigFactory(configuration ?? new Config { AZURE_STORAGE_CACHE_FOLDER = "" });
-        var service = new AzureBlobStorageService(config, new DefaultAzureCredential(), new ConcurrencyService(config),
+        var service = new AzureBlobStorageService(config, new DefaultAzureCredential(),
             NullLogger<AzureBlobStorageService>.Instance);
         typeof(AzureBlobStorageService).GetField("blobServiceClient", BindingFlags.Instance | BindingFlags.NonPublic)!
             .SetValue(service, client);

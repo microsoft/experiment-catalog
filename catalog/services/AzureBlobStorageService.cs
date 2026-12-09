@@ -21,15 +21,17 @@ namespace Catalog;
 public class AzureBlobStorageService(
     IConfigFactory<IConfig> configFactory,
     DefaultAzureCredential defaultAzureCredential,
-    ConcurrencyService concurrencyService,
-    ILogger<AzureBlobStorageService> logger) : IStorageService
+    ILogger<AzureBlobStorageService> logger) : IStorageService, IDisposable
 {
     private BlobServiceClient? blobServiceClient;
+    private readonly SemaphoreSlim connectLock = new(1, 1);
     // Container metadata rejects IfMatch, so serialize read/modify/write within this instance.
     private readonly SemaphoreSlim projectMetadataLock = new(1, 1);
 
     private async Task<BlobServiceClient> GetBlobServiceClientAsync(CancellationToken cancellationToken = default)
     {
+        if (this.blobServiceClient is not null) return this.blobServiceClient;
+
         // get configuration
         var config = await configFactory.GetAsync(cancellationToken);
 
@@ -57,10 +59,9 @@ public class AzureBlobStorageService(
 
     private async Task<BlobServiceClient> ConnectAsync(CancellationToken cancellationToken = default)
     {
-        var connectLock = await concurrencyService.GetConnectLock(cancellationToken);
+        await connectLock.WaitAsync(cancellationToken);
         try
         {
-            await connectLock.WaitAsync(cancellationToken);
             var client = await GetBlobServiceClientAsync(cancellationToken);
             return client;
         }
@@ -72,29 +73,22 @@ public class AzureBlobStorageService(
 
     private async Task<BlobContainerClient> ConnectAsync(string projectName, CancellationToken cancellationToken = default)
     {
-        var connectLock = await concurrencyService.GetConnectLock(cancellationToken);
-        try
+        var client = await ConnectAsync(cancellationToken);
+        var containerClient = client.GetBlobContainerClient(projectName);
+
+        if (!await containerClient.ExistsAsync(cancellationToken))
         {
-            await connectLock.WaitAsync(cancellationToken);
-
-            // create the service client
-            this.blobServiceClient = await GetBlobServiceClientAsync(cancellationToken);
-
-            // create the container client
-            var containerClient = this.blobServiceClient.GetBlobContainerClient(projectName);
-
-            // ensure the container exists
-            if (!await containerClient.ExistsAsync(cancellationToken))
-            {
-                throw new HttpException(404, "project not found.");
-            }
-
-            return containerClient;
+            throw new HttpException(404, "project not found.");
         }
-        finally
-        {
-            connectLock.Release();
-        }
+
+        return containerClient;
+    }
+
+    public void Dispose()
+    {
+        connectLock.Dispose();
+        projectMetadataLock.Dispose();
+        GC.SuppressFinalize(this);
     }
 
     /// <summary>
@@ -340,7 +334,8 @@ public class AzureBlobStorageService(
     public async Task<IList<Tag>> GetTagsAsync(string projectName, IEnumerable<string> tags, CancellationToken cancellationToken = default)
     {
         var containerClient = await this.ConnectAsync(projectName, cancellationToken);
-        var concurrencyLock = await concurrencyService.GetConcurrencyLock(cancellationToken);
+        var config = await configFactory.GetAsync(cancellationToken);
+        using var concurrencyLock = new SemaphoreSlim(config.CONCURRENCY, config.CONCURRENCY);
 
         var tasks = tags.Select(async tag =>
         {
@@ -423,7 +418,8 @@ public class AzureBlobStorageService(
         }
 
         // load the experiments
-        var concurrencyLock = await concurrencyService.GetConcurrencyLock(cancellationToken);
+        var config = await configFactory.GetAsync(cancellationToken);
+        using var concurrencyLock = new SemaphoreSlim(config.CONCURRENCY, config.CONCURRENCY);
         var tasks = experimentNames.Select(async experimentName =>
         {
             await concurrencyLock.WaitAsync(cancellationToken);
