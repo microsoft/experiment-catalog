@@ -2,6 +2,49 @@
 
 Use this file for multi-step work where durable context matters.
 
+## Recoverable append-blob compaction (#183)
+
+- Outcome: Preserve native concurrent append throughput while making compaction
+  exclusive, crash-recoverable, and safe across catalog instances.
+- Constraints: No producer coordinator, per-record finalize step, canonical blob
+  deletion, or external service. Contention remains a retryable 409. Never
+  expose partial data or delete the only validated complete recovery copy.
+- Milestones:
+  1. Add deterministic storage-boundary regressions and capture their failures
+     against the original implementation before modifying production behavior.
+  2. Implement durable compaction phases, storage-backed ownership with fencing,
+     lease-protected overwrite/restore, safe reads, and idempotent recovery.
+  3. Cover fault boundaries and concurrent readers/writers/optimizers, validate
+     actual Azure-compatible lease semantics and a 30,000-record workload, and
+     document safe deployment/recovery.
+- Verification: Targeted red-to-green tests; `make check` before `make test`;
+  real-storage integration checks for lease preservation and block reduction.
+- Status: [x] failing regressions; [x] protocol; [x] checks; [x] tests; [x] docs.
+- Design risks to resolve: Infinite source leases must fence stale owners during
+  recovery without opening an unprotected write window. Recovery discovery must
+  not depend on loading a damaged canonical experiment or enabled optimization.
+  Leases do not protect readers; use conditioned reads and explicit contention.
+- Checkpoint: Six original regression cases failed before production changes,
+  including an acknowledged late append disappearing and a retry wiping the
+  only complete recovery copy. The expanded deterministic suite covers fault
+  boundaries, fencing, ambiguous responses, metadata, cancellation, and cache
+  safety. The isolated Azurite run confirmed lease-preserving overwrite,
+  cross-client recovery, and 30,001 blocks compacting to one with identical
+  bytes/metadata. Measured emulator read time was approximately 1,151 ms before
+  and 6 ms after; these measurements are not production latency guarantees.
+- Final verification: `make check` passed with zero build/type warnings or
+  errors. `CI=1 make test` passed all suites; after adding the tag/control-name
+  collision regression and reserving `.compaction/`, the final complete .NET
+  rerun passed 238 tests with all three Azurite integration tests enabled and
+  no skips. This includes 57 deterministic compaction cases plus three real
+  storage-protocol cases. The Python suites passed 17 CLI and four runner tests,
+  the UI unit suite passed 108 tests, and pinned-container Playwright passed
+  258 browser tests. Final emulator measurements were 30,001 blocks to one,
+  identical bytes/metadata, and approximately 1,450 ms to 6.9 ms per full read.
+- Deployment: Drain old optimizers on every instance before enabling the new
+  protocol; do not break infinite source leases or discard legacy recovery
+  artifacts. Operational recovery/rollout instructions are in `catalog/README.md`.
+
 ## Objective
 
 - Outcome: Allow trusted deployment-time Python files to add derived numeric
