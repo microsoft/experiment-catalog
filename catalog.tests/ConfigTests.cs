@@ -1,4 +1,7 @@
 using System.Collections.Generic;
+using System.ComponentModel.DataAnnotations;
+using System.Globalization;
+using System.Linq;
 using Catalog;
 using Xunit;
 
@@ -10,6 +13,59 @@ public class ConfigTests
     private const string MainConnectionString = "DefaultEndpointsProtocol=https;AccountName=mainaccount;AccountKey=ZmFrZUtleQ==;EndpointSuffix=core.windows.net";
     private const string SupportDocsAccountName = "supportdocsaccount";
     private const string SupportDocsConnectionString = "DefaultEndpointsProtocol=https;AccountName=supportdocsaccount;AccountKey=ZmFrZUtleQ==;EndpointSuffix=core.windows.net";
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    public void Validate_RejectsNonPositiveStatisticsSampleCount(int sampleCount)
+    {
+        var config = new Config
+        {
+            AZURE_STORAGE_ACCOUNT_NAME = MainAccountName,
+            CALC_PVALUES_USING_X_SAMPLES = sampleCount
+        };
+        var errors = new List<ValidationResult>();
+
+        Assert.False(Validator.TryValidateObject(config, new ValidationContext(config), errors, true));
+        Assert.Contains(errors, error => error.MemberNames.Contains(nameof(Config.CALC_PVALUES_USING_X_SAMPLES)));
+    }
+
+    [Theory]
+    [InlineData("-0.5")]
+    [InlineData("0")]
+    [InlineData("1")]
+    [InlineData("1.1")]
+    public void Validate_RejectsConfidenceLevelOutsideOpenUnitInterval(string confidenceLevel)
+    {
+        var config = new Config
+        {
+            AZURE_STORAGE_ACCOUNT_NAME = MainAccountName,
+            CONFIDENCE_LEVEL = decimal.Parse(confidenceLevel, CultureInfo.InvariantCulture)
+        };
+        var errors = new List<ValidationResult>();
+
+        Assert.False(Validator.TryValidateObject(config, new ValidationContext(config), errors, true));
+        Assert.Contains(errors, error => error.MemberNames.Contains(nameof(Config.CONFIDENCE_LEVEL)));
+    }
+
+    [Theory]
+    [InlineData("0.95", 10000)]
+    [InlineData("0.5", 1)]
+    [InlineData("0.0000000000000000000000000001", 2)]
+    [InlineData("0.9999999999999999999999999999", int.MaxValue)]
+    public void Validate_AcceptsValidStatisticsSettings(string confidenceLevel, int sampleCount)
+    {
+        var config = new Config
+        {
+            AZURE_STORAGE_ACCOUNT_NAME = MainAccountName,
+            CONFIDENCE_LEVEL = decimal.Parse(confidenceLevel, CultureInfo.InvariantCulture),
+            CALC_PVALUES_USING_X_SAMPLES = sampleCount
+        };
+        var errors = new List<ValidationResult>();
+
+        Assert.True(Validator.TryValidateObject(config, new ValidationContext(config), errors, true));
+        Assert.Empty(errors);
+    }
 
     [Fact]
     public void CustomAggregateDefaults_AreRunawayProtectionNotPerformanceLimits()

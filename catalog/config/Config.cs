@@ -175,6 +175,20 @@ public class Config : IConfig, IValidatableObject
 
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
+        if (CALC_PVALUES_USING_X_SAMPLES < 1)
+        {
+            yield return new ValidationResult(
+                "CALC_PVALUES_USING_X_SAMPLES must be at least 1.",
+                new[] { nameof(CALC_PVALUES_USING_X_SAMPLES) });
+        }
+
+        if (CONFIDENCE_LEVEL <= 0m || CONFIDENCE_LEVEL >= 1m)
+        {
+            yield return new ValidationResult(
+                "CONFIDENCE_LEVEL must be greater than 0 and less than 1.",
+                new[] { nameof(CONFIDENCE_LEVEL) });
+        }
+
         if (string.IsNullOrEmpty(AZURE_STORAGE_ACCOUNT_NAME) && string.IsNullOrEmpty(AZURE_STORAGE_ACCOUNT_CONNSTRING))
         {
             yield return new ValidationResult(

@@ -262,17 +262,24 @@ public class CalculateStatisticsService(
         // sort bootstrap means to find percentiles
         bootstrapMeans.Sort();
 
-        // calculate percentile indices for the confidence interval
-        // e.g., for 95% CI: lower = 2.5th percentile, upper = 97.5th percentile
-        var alpha = 1m - config.CONFIDENCE_LEVEL;
-        var lowerIndex = (int)Math.Floor((double)(alpha / 2) * config.CALC_PVALUES_USING_X_SAMPLES);
-        var upperIndex = (int)Math.Ceiling((double)(1 - alpha / 2) * config.CALC_PVALUES_USING_X_SAMPLES) - 1;
-
-        // clamp indices to valid range
-        lowerIndex = Math.Max(0, Math.Min(lowerIndex, config.CALC_PVALUES_USING_X_SAMPLES - 1));
-        upperIndex = Math.Max(0, Math.Min(upperIndex, config.CALC_PVALUES_USING_X_SAMPLES - 1));
+        var (lowerIndex, upperIndex) = CalculateConfidenceIntervalIndices(
+            bootstrapMeans.Count, config.CONFIDENCE_LEVEL);
 
         return (bootstrapMeans[lowerIndex], bootstrapMeans[upperIndex]);
+    }
+
+    internal static (int lowerIndex, int upperIndex) CalculateConfidenceIntervalIndices(
+        int sampleCount,
+        decimal confidenceLevel)
+    {
+        var tailProbability = (1m - confidenceLevel) / 2m;
+        // Decimal rounding near zero confidence must not move the lower bound past the midpoint.
+        var lowerIndex = Math.Min(
+            (int)decimal.Floor(tailProbability * sampleCount),
+            (sampleCount - 1) / 2);
+        var upperIndex = sampleCount - 1 - lowerIndex;
+
+        return (lowerIndex, upperIndex);
     }
 
     /// <summary>
