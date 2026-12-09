@@ -13,5 +13,5 @@
 4_crash_strands    PASS                   #179 (fixed by #191)
 5_retry_wipes      PASS                   #180 (fixed by #191)
 6_two_replicas     PASS                   #181, #183 (fixed by #191)
-7_stale_owner      RecoversWhenQuiescent  stale owner's late source lease bricks the experiment
-8_orphan_copy      NoOrphanCopies         stale owner recreates a deleted recovery copy
+7_stale_owner      RecoversWhenQuiescent  #192
+8_orphan_copy      NoOrphanCopies         #193
