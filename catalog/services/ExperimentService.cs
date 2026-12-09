@@ -78,6 +78,7 @@ public class ExperimentService(
         var (includeTags, excludeTags) = await LoadTagsAsync(projectName, includeTagsStr, excludeTagsStr, cancellationToken);
         comparison.MetricDefinitions = (await storageService.GetMetricsAsync(projectName, cancellationToken))
             .ToDictionary(x => x.Name);
+        var metricDefinitionsHash = Statistics.GetMetricDefinitionsHash(comparison.MetricDefinitions.Values);
         var experiment = await storageService.GetExperimentAsync(projectName, experimentName, cancellationToken: cancellationToken);
         experiment.MetricDefinitions = comparison.MetricDefinitions;
         var refs = await ResolveRefFilterAsync(experiment, refFilter, cancellationToken);
@@ -194,6 +195,8 @@ public class ExperimentService(
                     if (y.SetResultCount != experiment.Results?.Count(z => z.Set == x.Set)) return false; // unfiltered count
                     if (y.NumSamples != config.CALC_PVALUES_USING_X_SAMPLES) return false;
                     if (y.ConfidenceLevel != config.CONFIDENCE_LEVEL) return false;
+                    if (y.MinIterations != config.MIN_ITERATIONS_TO_CALC_PVALUES) return false;
+                    if (y.MetricDefinitionsHash != metricDefinitionsHash) return false;
                     return true;
                 }) : null;
 

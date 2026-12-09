@@ -27,6 +27,17 @@ results through the catalog API or Python client.
 - Convert to internal typed models (`catalog/models/`) before crossing module boundaries.
 - Keep boundary transformation logic centralized and testable.
 - Storage records use `StorageRecord` for serialization to Azure Blob storage.
+- Statistics (`P`) records include a SHA-256 `metric_definitions_hash` over
+  metric names, aggregation functions, and `no-p` eligibility, sorted by ordinal
+  metric name before aggregation can infer or mutate definitions. The reader
+  and calculator require this fingerprint and the explicit `min_iterations`
+  setting to match, alongside baseline/set identity, result counts, sample count,
+  and confidence level. Presentation metadata and unrelated tags are excluded.
+  Legacy records missing either new field are stale: p-values and confidence
+  intervals remain hidden until an eligible background scan or an explicit
+  `POST /api/analysis/statistics` request recalculates them. Raw results and
+  aggregate values are unaffected; older experiments outside the scan window
+  require an explicit request.
 - `AppendBlobCompaction` owns the append-blob compaction/recovery protocol.
   Normal result writes remain native concurrent appends. Compaction takes a
   renewable 60-second lease on a durable `.compaction/<experiment>-compaction.json` control

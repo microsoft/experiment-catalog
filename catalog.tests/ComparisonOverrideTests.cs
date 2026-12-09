@@ -300,7 +300,10 @@ public class ComparisonOverrideTests
         Assert.Equal(new ComparisonTarget("foreign", "other", "reference"), request!.ComparisonTarget);
     }
 
-    private static ExperimentService CreateService(out TestStorage storage, IDerivedMetricService? derivedMetrics = null)
+    internal static ExperimentService CreateService(
+        out TestStorage storage,
+        IDerivedMetricService? derivedMetrics = null,
+        Config? config = null)
     {
         var baseline = new Experiment
         {
@@ -331,10 +334,12 @@ public class ComparisonOverrideTests
             ],
         };
         storage = new TestStorage(baseline, other);
+        baseline.Statistics![0].MetricDefinitionsHash = Statistics.GetMetricDefinitionsHash(storage.Metrics);
+        baseline.Statistics[0].MinIterations = (config ?? new Config()).MIN_ITERATIONS_TO_CALC_PVALUES;
         return new ExperimentService(
             NullLogger<ExperimentService>.Instance,
             storage,
-            new TestConfigFactory(),
+            new TestConfigFactory(config),
             derivedMetrics ?? new NoDerivedMetrics());
     }
 
@@ -345,10 +350,10 @@ public class ComparisonOverrideTests
         Metrics = new() { ["score"] = new Metric { Value = value } },
     };
 
-    private sealed class TestConfigFactory : IConfigFactory<IConfig>
+    internal sealed class TestConfigFactory(Config? config = null) : IConfigFactory<IConfig>
     {
         public Task<IConfig> GetAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult<IConfig>(new Config());
+            Task.FromResult<IConfig>(config ?? new Config());
     }
 
     private sealed class NoDerivedMetrics : IDerivedMetricService
@@ -377,8 +382,11 @@ public class ComparisonOverrideTests
         }
     }
 
-    private sealed class TestStorage(Experiment baseline, Experiment other) : IStorageService
+    internal sealed class TestStorage(Experiment baseline, Experiment other) : IStorageService
     {
+        public IList<MetricDefinition> Metrics { get; set; } =
+            [new MetricDefinition { Name = "score", AggregateFunction = AggregateFunctions.Average, Min = 0, Max = 10 }];
+        public List<Statistics> WrittenStatistics { get; } = [];
         public List<string> MetricProjects { get; } = [];
         public Dictionary<string, List<string>> TagRefs { get; } = new()
         {
@@ -393,13 +401,14 @@ public class ComparisonOverrideTests
         {
             MetricProjects.Add(project);
             return Task.FromResult<IList<MetricDefinition>>(
-                [new MetricDefinition { Name = "score", AggregateFunction = AggregateFunctions.Average, Min = 0, Max = 10 }]);
+                JsonConvert.DeserializeObject<List<MetricDefinition>>(JsonConvert.SerializeObject(Metrics))!);
         }
         public Task<IList<Tag>> GetTagsAsync(string project, IEnumerable<string> names, CancellationToken cancellationToken = default) =>
             Task.FromResult<IList<Tag>>(names.Select(name => new Tag { Name = name, Refs = TagRefs[name] }).ToList());
         public bool TryValidProjectName(string? name, out string? error) => throw new NotSupportedException();
         public bool TryValidExperimentName(string? name, out string? error) => throw new NotSupportedException();
-        public Task<IList<Project>> GetProjectsAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IList<Project>> GetProjectsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IList<Project>>([new Project { Name = "current" }]);
         public Task<Project> GetProjectAsync(string project, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task AddProjectAsync(Project project, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<Project> SetProjectDisplayAsync(string project, ProjectDisplay display, CancellationToken cancellationToken = default) => throw new NotSupportedException();
@@ -409,14 +418,21 @@ public class ComparisonOverrideTests
         public Task AddMetricsAsync(string project, IList<MetricDefinition> metrics, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IList<CustomLink>> GetLinksAsync(string project, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task SetLinksAsync(string project, IList<CustomLink> links, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<IList<Experiment>> GetExperimentsAsync(string project, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IList<Experiment>> GetExperimentsAsync(string project, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IList<Experiment>>([baseline]);
         public Task AddExperimentAsync(string project, Experiment experiment, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<Experiment> SetExperimentDisplayAsync(string project, string experiment, CardDisplay display, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task SetExperimentAsBaselineAsync(string project, string experiment, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task SetBaselineForExperiment(string project, string experiment, string set, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task AddResultAsync(string project, string experiment, Result result, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task HideSetAsync(string project, string experiment, string set, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task AddStatisticsAsync(string project, string experiment, Statistics statistics, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task AddStatisticsAsync(string project, string experiment, Statistics statistics, CancellationToken cancellationToken = default)
+        {
+            WrittenStatistics.Add(statistics);
+            (baseline.Statistics ??= []).Add(
+                JsonConvert.DeserializeObject<Statistics>(JsonConvert.SerializeObject(statistics))!);
+            return Task.CompletedTask;
+        }
         public Task OptimizeExperimentAsync(string project, string experiment, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<Stream> DownloadExperimentAsync(string project, string experiment, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
