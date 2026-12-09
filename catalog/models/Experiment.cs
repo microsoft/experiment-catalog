@@ -89,16 +89,10 @@ public class Experiment()
     {
         metric = new Metric();
 
-        if (definition.AggregateFunction == AggregateFunctions.Cost ||
-            (
-                definition.AggregateFunction == AggregateFunctions.Default &&
-                key.Contains("cost", StringComparison.InvariantCultureIgnoreCase)
-            )
-        )
+        if (definition.AggregateFunction == AggregateFunctions.Cost)
         {
             metric.Count = metrics.Count;
             metric.Value = metrics.Sum(x => x.Value);
-            definition.AggregateFunction = AggregateFunctions.Cost;
             return true;
         }
 
@@ -109,16 +103,10 @@ public class Experiment()
     {
         metric = new Metric();
 
-        if (definition.AggregateFunction == AggregateFunctions.Count ||
-            (
-                definition.AggregateFunction == AggregateFunctions.Default &&
-                key.Contains("count", StringComparison.InvariantCultureIgnoreCase)
-            )
-        )
+        if (definition.AggregateFunction == AggregateFunctions.Count)
         {
             metric.Count = metrics.Count;
             metric.Value = metrics.Sum(x => x.Value);
-            definition.AggregateFunction = AggregateFunctions.Count;
             return true;
         }
 
@@ -129,13 +117,7 @@ public class Experiment()
     {
         metric = new Metric();
 
-        if (definition.AggregateFunction == AggregateFunctions.Accuracy ||
-            (
-                definition.AggregateFunction == AggregateFunctions.Default &&
-                key.Contains("accuracy", StringComparison.InvariantCultureIgnoreCase) &&
-                metrics.Exists(x => x.Classification is not null)
-            )
-        )
+        if (definition.AggregateFunction == AggregateFunctions.Accuracy)
         {
             EnsureClassificationMetrics(key, metrics);
             var t = metrics.Count(x => x.Classification is not null && x.Classification.StartsWith('t'));
@@ -143,7 +125,6 @@ public class Experiment()
             metric.Count = metrics.Count;
             metric.Value = t.DivBy(a);
             metric.Normalized = metric.Value;
-            definition.AggregateFunction = AggregateFunctions.Accuracy;
             return true;
         }
 
@@ -154,19 +135,9 @@ public class Experiment()
     {
         metric = new Metric();
 
-        if (definition.AggregateFunction is AggregateFunctions.Precision or AggregateFunctions.MicroPrecision ||
-            (
-                definition.AggregateFunction == AggregateFunctions.Default &&
-                key.Contains("precision", StringComparison.InvariantCultureIgnoreCase) &&
-                metrics.Exists(IsClassificationOrRetrieval)
-            )
-        )
+        if (definition.AggregateFunction is AggregateFunctions.Precision or AggregateFunctions.MicroPrecision)
         {
             metric = ReduceConfusionMetric(key, metrics, AggregateFunctions.Precision);
-            if (definition.AggregateFunction == AggregateFunctions.Default)
-            {
-                definition.AggregateFunction = AggregateFunctions.Precision;
-            }
             return true;
         }
 
@@ -177,19 +148,9 @@ public class Experiment()
     {
         metric = new Metric();
 
-        if (definition.AggregateFunction is AggregateFunctions.Recall or AggregateFunctions.MicroRecall ||
-            (
-                definition.AggregateFunction == AggregateFunctions.Default &&
-                key.Contains("recall", StringComparison.InvariantCultureIgnoreCase) &&
-                metrics.Exists(IsClassificationOrRetrieval)
-            )
-        )
+        if (definition.AggregateFunction is AggregateFunctions.Recall or AggregateFunctions.MicroRecall)
         {
             metric = ReduceConfusionMetric(key, metrics, AggregateFunctions.Recall);
-            if (definition.AggregateFunction == AggregateFunctions.Default)
-            {
-                definition.AggregateFunction = AggregateFunctions.Recall;
-            }
             return true;
         }
 
@@ -200,19 +161,9 @@ public class Experiment()
     {
         metric = new Metric();
 
-        if (definition.AggregateFunction is AggregateFunctions.F1 or AggregateFunctions.MicroF1 ||
-            (
-                definition.AggregateFunction == AggregateFunctions.Default &&
-                key.Contains("f1", StringComparison.InvariantCultureIgnoreCase) &&
-                metrics.Exists(IsClassificationOrRetrieval)
-            )
-        )
+        if (definition.AggregateFunction is AggregateFunctions.F1 or AggregateFunctions.MicroF1)
         {
             metric = ReduceConfusionMetric(key, metrics, AggregateFunctions.F1);
-            if (definition.AggregateFunction == AggregateFunctions.Default)
-            {
-                definition.AggregateFunction = AggregateFunctions.F1;
-            }
             return true;
         }
 
@@ -409,7 +360,6 @@ public class Experiment()
         var stdDev = metrics.StdDev(x => x.Value);
         var values = metrics.Select(x => x.Value).OfType<decimal>().ToList();
         decimal? normalized = definition.TryNormalize(average, out var x) ? x : null;
-        definition.AggregateFunction = AggregateFunctions.Average;
 
         decimal? rangeMin = values.Count > 0 ? values.Min() : null;
         decimal? rangeMax = values.Count > 0 ? values.Max() : null;
@@ -429,17 +379,43 @@ public class Experiment()
         };
     }
 
-    private Metric Reduce(string key, List<Metric> metrics, IReadOnlyCollection<Result> results)
+    internal static AggregateFunctions ResolveAggregateFunction(
+        string key,
+        IReadOnlyCollection<Metric> metrics,
+        AggregateFunctions configuredFunction)
+    {
+        if (configuredFunction != AggregateFunctions.Default) return configuredFunction;
+        if (key.Contains("cost", StringComparison.InvariantCultureIgnoreCase)) return AggregateFunctions.Cost;
+        if (key.Contains("count", StringComparison.InvariantCultureIgnoreCase)) return AggregateFunctions.Count;
+        if (key.Contains("accuracy", StringComparison.InvariantCultureIgnoreCase) &&
+            metrics.Any(metric => metric.Classification is not null)) return AggregateFunctions.Accuracy;
+        if (metrics.Any(IsClassificationOrRetrieval))
+        {
+            if (key.Contains("precision", StringComparison.InvariantCultureIgnoreCase)) return AggregateFunctions.Precision;
+            if (key.Contains("recall", StringComparison.InvariantCultureIgnoreCase)) return AggregateFunctions.Recall;
+            if (key.Contains("f1", StringComparison.InvariantCultureIgnoreCase)) return AggregateFunctions.F1;
+        }
+        return AggregateFunctions.Average;
+    }
+
+    private Metric Reduce(
+        string key,
+        List<Metric> metrics,
+        IReadOnlyCollection<Result> results,
+        out AggregateFunctions aggregateFunction)
     {
         Metric metric;
 
-        // use or create a metric definition
-        this.MetricDefinitions ??= new Dictionary<string, MetricDefinition>();
-        if (!this.MetricDefinitions.TryGetValue(key, out var definition))
+        var storedDefinition = this.MetricDefinitions?.GetValueOrDefault(key);
+        aggregateFunction = ResolveAggregateFunction(
+            key, metrics, storedDefinition?.AggregateFunction ?? AggregateFunctions.Default);
+        var definition = new MetricDefinition
         {
-            definition = new MetricDefinition { Name = key, AggregateFunction = AggregateFunctions.Default };
-            this.MetricDefinitions.Add(key, definition);
-        }
+            Name = key,
+            Min = storedDefinition?.Min,
+            Max = storedDefinition?.Max,
+            AggregateFunction = aggregateFunction,
+        };
 
         if (TryReduceAsMacro(key, definition, results, out metric)) return metric;
         if (TryReduceAsAverageByRef(key, definition, results, out metric)) return metric;
@@ -491,8 +467,7 @@ public class Experiment()
             x => x.Key,
             x =>
             {
-                var metric = this.Reduce(x.Key, x.Value, source);
-                var aggregateFunction = this.MetricDefinitions![x.Key].AggregateFunction;
+                var metric = this.Reduce(x.Key, x.Value, source, out var aggregateFunction);
                 metric.UniqueRefs = source
                     .Where(result =>
                         !string.IsNullOrEmpty(result.Ref) &&
@@ -592,7 +567,8 @@ public class Experiment()
                 var reduced = this.Reduce(
                     metric.Key,
                     new List<Metric> { metric.Value },
-                    new List<Result> { result });
+                    new List<Result> { result },
+                    out _);
                 result.Metrics[metric.Key] = reduced;
             }
         }

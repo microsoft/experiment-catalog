@@ -88,6 +88,13 @@ results through the catalog API or Python client.
   building runtime custom aggregate groups. An explicit cross-project comparison
   target is the exception: target results are not filtered with the current
   project's tags, but are aggregated with its metric definitions.
+- Built-in aggregate-function inference is local to each result group and never
+  modifies metric definitions. `Experiment` owns the naming/value-shape rules.
+  `AggregateFunctionValidator` checks the filtered groups used by comparison and
+  meaningful-tag services before differences or win counts are calculated.
+  Conflicting functions for the same metric return HTTP 400 with the metric,
+  group names, and functions; comparison checks include per-ref groups.
+  Explicitly configured functions take precedence over inference.
 - The optional comparison target is a validated project/experiment/set triple
   in read-only API requests and the UI's encoded URL configuration. It does not
   modify stored baseline designations or statistics; overridden comparisons do

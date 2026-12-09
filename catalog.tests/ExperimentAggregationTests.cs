@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Catalog;
 using Xunit;
 
@@ -7,6 +8,93 @@ namespace Catalog.Tests;
 
 public class ExperimentAggregationTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void AggregateSet_MixedShapesAreOrderIndependentAndDoNotChangeDefinitions(
+        bool classificationsFirst,
+        bool storedDefault)
+    {
+        var definitions = storedDefault
+            ? CreateDefinitions("accuracy", AggregateFunctions.Default)
+            : new Dictionary<string, MetricDefinition>();
+        var experiment = new Experiment
+        {
+            Name = "exp",
+            Hypothesis = "test",
+            MetricDefinitions = definitions,
+            Results =
+            [
+                new Result { Set = "numeric", Ref = "q1", Metrics = new() { ["accuracy"] = new() { Value = 0.8m } } },
+                new Result { Set = "labels", Ref = "q1", Metrics = new() { ["accuracy"] = new() { Classification = "t+" } } },
+                new Result { Set = "labels", Ref = "q2", Metrics = new() { ["accuracy"] = new() { Classification = "f+" } } },
+            ],
+        };
+        var target = new Experiment
+        {
+            Name = "target",
+            Hypothesis = "test",
+            MetricDefinitions = definitions,
+            Results = experiment.Results,
+        };
+
+        var first = classificationsFirst ? "labels" : "numeric";
+        var second = classificationsFirst ? "numeric" : "labels";
+        var firstMetric = target.AggregateSet(first)!.Metrics!["accuracy"];
+        var secondMetric = experiment.AggregateSet(second)!.Metrics!["accuracy"];
+
+        Assert.Equal(classificationsFirst ? 0.5m : 0.8m, firstMetric.Value);
+        Assert.Equal(classificationsFirst ? 0.8m : 0.5m, secondMetric.Value);
+        Assert.Equal(classificationsFirst ? 2 : 1, firstMetric.UniqueRefs);
+        Assert.Equal(classificationsFirst ? 1 : 2, secondMetric.UniqueRefs);
+        if (classificationsFirst) experiment.Results!.Reverse();
+        var allSets = experiment.AggregateAllSets().ToDictionary(result => result.Set!);
+        Assert.Equal(0.8m, allSets["numeric"].Metrics!["accuracy"].Value);
+        Assert.Equal(0.5m, allSets["labels"].Metrics!["accuracy"].Value);
+        if (storedDefault)
+        {
+            Assert.Equal(AggregateFunctions.Default, Assert.Single(definitions).Value.AggregateFunction);
+        }
+        else
+        {
+            Assert.Empty(definitions);
+        }
+    }
+
+    [Theory]
+    [InlineData("cost", AggregateFunctions.Default, 3)]
+    [InlineData("count", AggregateFunctions.Default, 3)]
+    [InlineData("accuracy", AggregateFunctions.Default, 1.5)]
+    [InlineData("cost", AggregateFunctions.Average, 1.5)]
+    public void AggregateSet_ResolutionPreservesConfiguredFunctionAndNormalization(
+        string key,
+        AggregateFunctions configuredFunction,
+        double expected)
+    {
+        var definitions = CreateDefinitions(key, configuredFunction);
+        definitions[key].Min = 0;
+        definitions[key].Max = 3;
+        var experiment = new Experiment
+        {
+            Name = "exp",
+            Hypothesis = "test",
+            MetricDefinitions = definitions,
+            Results =
+            [
+                new Result { Set = "set-a", Metrics = new() { [key] = new() { Value = 1m } } },
+                new Result { Set = "set-a", Metrics = new() { [key] = new() { Value = 2m } } },
+            ],
+        };
+
+        var metric = experiment.AggregateSet("set-a")!.Metrics![key];
+
+        Assert.Equal((decimal)expected, metric.Value);
+        Assert.Equal(configuredFunction, definitions[key].AggregateFunction);
+        if (expected == 1.5) Assert.Equal(0.5m, metric.Normalized);
+    }
+
     [Fact]
     public void AggregateSet_AverageMetricIncludesVariationAndRange()
     {
