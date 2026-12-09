@@ -10,28 +10,44 @@ if not m:
     sys.exit(0)
 print(m.group(1))
 
-states = re.split(r"\nState \d+: ", text)[1:]
+
+def var(body: str, name: str) -> str:
+    found = re.search(rf"/\\ {name} = (.*?)(?=\n/\\ |\Z)", body, re.S)
+    return re.sub(r"\s+", " ", found.group(1)).strip() if found else ""
+
+
+def field(value: str, name: str) -> str:
+    found = re.search(rf"{name} \|-> (<<[^>]*>>|\{{[^}}]*\}}|\"?\w+\"?)", value)
+    return found.group(1).replace('"', "") if found else "?"
+
+
 rows = []
-for s in states:
+for s in re.split(r"\nState \d+: ", text)[1:]:
     header, _, body = s.partition("\n")
-    act = re.match(r"<(\w+)(\([^)]*\))?", header)
-    action = "Init" if header.startswith("<Initial") else act.group(1) + (act.group(2) or "")
-    action = action.replace('"', "")
-    var = lambda n: (re.search(rf"/\\ {n} = (.*)", body) or [None, ""])[1].strip()
-    exists, content = var("exists"), var("content")
-    src_e = "TRUE" in re.search(r"src \|-> (\w+)", exists).group(1)
-    opt_e = "TRUE" in re.search(r"opt \|-> (\w+)", exists).group(1)
-    src = re.search(r'src \|-> (<<[^>]*>>)', content).group(1).replace('"', "")
-    opt = re.search(r'opt \|-> (<<[^>]*>>)', content).group(1).replace('"', "")
+    body = body.split("\n\n")[0]
+    act = re.match(r"<(\w+)", header)
+    action = "Init" if header.startswith("<Initial") else act.group(1)
+    src, ctl, pc = var(body, "src"), var(body, "ctl"), var(body, "pc")
+    data = field(src, "data") if field(src, "ex") == "TRUE" else "(deleted)"
+    lease = field(src, "lease")
+    phase = field(ctl, "phase") if field(ctl, "ex") == "TRUE" else "-"
+    rb = [str(i + 1) for i, ex in enumerate(re.findall(r"ex \|-> (\w+)", var(body, "rb"))) if ex == "TRUE"]
     rows.append((
         action,
-        src if src_e else "(deleted)",
-        opt if opt_e else "(none)",
-        var("wpc").replace('"', "") or "-",
-        var("acked").replace('"', ""),
+        data,
+        "-" if lease == "0" else lease,
+        phase,
+        "-" if field(ctl, "owner") == "0" else field(ctl, "owner"),
+        field(ctl, "lids"),
+        field(ctl, "rec"),
+        field(ctl, "retired"),
+        ",".join(rb) or "-",
+        re.sub(r"[\[\]\"]", "", pc).replace(" |-> ", "=") or "-",
+        re.sub(r"[\[\]\"]", "", var(body, "wpc")).replace(" |-> ", "=") or "-",
     ))
 
-hdr = ("step", "action", "src (experiment.jsonl)", "opt (-optimizing.jsonl)", "writers", "acked")
+hdr = ("step", "action", "src data", "lease", "phase", "owner", "LeaseIds",
+       "rec", "retired", "copies", "compactors", "writers")
 widths = [max(len(str(x)) for x in col) for col in zip(hdr, *[(i + 1, *r) for i, r in enumerate(rows)])]
 fmt = "  ".join(f"{{:<{w}}}" for w in widths)
 print(fmt.format(*hdr))

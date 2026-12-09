@@ -48,14 +48,14 @@ result_of() {
 
 if [[ "${1:-}" == "--check" ]]; then
   failures=0
-  printf "%-20s %-20s %-20s\n" MODEL EXPECTED ACTUAL
+  printf "%-18s %-22s %-22s\n" MODEL EXPECTED ACTUAL
   while read -r name expected _; do
     [[ -z "$name" || "$name" == \#* ]] && continue
     [[ -f "MC_$name.cfg" ]] || { echo "missing MC_$name.cfg" >&2; failures=$((failures + 1)); continue; }
     actual="$(result_of "$name")"
     mark="ok"
     if [[ "$actual" != "$expected" ]]; then mark="MISMATCH"; failures=$((failures + 1)); fi
-    printf "%-20s %-20s %-20s %s\n" "$name" "$expected" "$actual" "$mark"
+    printf "%-18s %-22s %-22s %s\n" "$name" "$expected" "$actual" "$mark"
   done < expected.txt
   for cfg in MC_*.cfg; do
     name="${cfg#MC_}"; name="${name%.cfg}"

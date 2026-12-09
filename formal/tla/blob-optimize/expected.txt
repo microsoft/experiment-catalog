@@ -1,12 +1,17 @@
 # Expected TLC result per model: PASS, or the name of the invariant TLC reports
-# as violated. The bug models fail on purpose; each one documents an open issue.
+# as violated. Bug models fail on purpose; each one documents an open issue.
 # When a fix lands, change the entry to PASS in the same PR.
 #
-# model            expected             issue
+# Models 1-6 reproduced #176-#181 against the original optimize protocol. The
+# lease-protected compaction from #191 fixes them; they stay as regression checks.
+#
+# model            expected               issue
 0_sanity           PASS
-1_lost_write       NoDataLoss           #176
-2_corrupt_header   HeaderFirst          #177
-3_spurious_404     NoSpurious404        #178
-4_crash_strands    ConsistentWhenIdle   #179
-5_retry_wipes      NoDataLoss           #180
-6_two_replicas     NoDataLoss           #181
+1_lost_write       PASS                   #176 (fixed by #191)
+2_corrupt_header   PASS                   #177 (fixed by #191)
+3_spurious_404     PASS                   #178 (fixed by #191)
+4_crash_strands    PASS                   #179 (fixed by #191)
+5_retry_wipes      PASS                   #180 (fixed by #191)
+6_two_replicas     PASS                   #181, #183 (fixed by #191)
+7_stale_owner      RecoversWhenQuiescent  stale owner's late source lease bricks the experiment
+8_orphan_copy      NoOrphanCopies         stale owner recreates a deleted recovery copy
