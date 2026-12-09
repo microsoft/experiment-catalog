@@ -88,6 +88,33 @@ the full preferred field set on each log record.
 - `analysis.started`
 - `analysis.completed`
 
+### Append-blob compaction
+
+The compaction protocol emits structured `event_name`, `run_id`, `trace_id`,
+`project`, and `experiment` fields on phase transitions:
+
+- `compaction.start`
+- `compaction.prepared`: the complete recovery copy has been verified.
+- `compaction.restoring`: the source is protected and restoration is beginning.
+- `compaction.restored`: source verification and durable recovery state precede
+  source lease release.
+- `compaction.success`: ordinary reads/writes may resume.
+- `compaction.failure`: source protection/recovery state is intentionally retained.
+
+`run_id` identifies a compaction attempt and remains stable through recovery;
+`trace_id` identifies the current request or background recovery trace. Lease IDs
+are ownership credentials and are not logged. Compaction creates a trace even for
+background work without an incoming request.
+
+`compaction.owner_lost`, `compaction.owner_release_pending`, and
+`compaction.cleanup_pending` include the run/trace fields when available.
+`compaction.recovery_waiting`, `compaction.recovery_failed`, and
+`compaction.recovery_scan_failed` identify maintenance discovery/ownership issues.
+An owner may need up to 60 seconds to expire before another instance can recover.
+Alert on repeated recovery failures or a non-complete control record persisting
+across multiple recovery scans. Cleanup-pending warnings alone do not mean the
+experiment is blocked: the source is complete and writes are allowed.
+
 ## Current Structured Logs
 
 Runtime custom aggregate execution currently emits these structured `ILogger`
