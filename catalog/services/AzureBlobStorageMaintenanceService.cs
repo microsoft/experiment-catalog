@@ -23,13 +23,6 @@ public class AzureBlobStorageMaintenanceService(
             return;
         }
         var config = await configFactory.GetAsync(stoppingToken);
-        if (config.AZURE_STORAGE_OPTIMIZE_EVERY_X_MINUTES <= 0
-            && config.AZURE_STORAGE_CACHE_CLEANUP_EVERY_X_MINUTES <= 0)
-        {
-            logger.LogInformation("AzureBlobStorageMaintenanceService is disabled because both optimization and cache cleanup intervals are set to 0.");
-            return;
-        }
-
         // init
         var lastCacheCleanup = DateTime.UtcNow;
         var lastOptimization = DateTime.UtcNow;
@@ -37,6 +30,21 @@ public class AzureBlobStorageMaintenanceService(
         // main loop
         while (!stoppingToken.IsCancellationRequested)
         {
+            try
+            {
+                // Recovery is independent of optimization eligibility and must run
+                // even when normal optimization is disabled or a source is empty.
+                await azureBlobStorageService.RecoverCompactionsAsync(stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "event_name=compaction.recovery_scan_failed");
+            }
+
             // run cache cleanup
             try
             {

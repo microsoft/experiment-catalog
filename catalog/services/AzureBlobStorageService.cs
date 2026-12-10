@@ -448,16 +448,26 @@ public class AzureBlobStorageService(
         }
 
         var containerClient = await this.ConnectAsync(projectName, cancellationToken);
+        await AppendBlobCompaction.EnsureAvailableAsync(containerClient, experiment.Name, cancellationToken);
         var appendBlobClient = containerClient.GetAppendBlobClient($"{experiment.Name}.jsonl");
         var response = await appendBlobClient.ExistsAsync(cancellationToken);
         if (response.Value) throw new HttpException(409, "experiment already exists.");
-        await appendBlobClient.CreateAsync(new AppendBlobCreateOptions
+        try
         {
-            HttpHeaders = new BlobHttpHeaders { ContentType = "application/x-ndjson" }
-        }, cancellationToken);
+            await appendBlobClient.CreateAsync(new AppendBlobCreateOptions
+            {
+                Conditions = new AppendBlobRequestConditions { IfNoneMatch = ETag.All },
+                HttpHeaders = new BlobHttpHeaders { ContentType = "application/x-ndjson" }
+            }, cancellationToken);
+        }
+        catch (RequestFailedException exception) when (exception.ErrorCode == "BlobAlreadyExists" ||
+            AppendBlobCompaction.IsContention(exception))
+        {
+            throw new HttpException(409, "experiment already exists or is being optimized.");
+        }
         var serializedJson = JsonConvert.SerializeObject(experiment);
         using var memoryStream = new MemoryStream(Encoding.UTF8.GetBytes(serializedJson + "\n"));
-        await appendBlobClient.AppendBlockAsync(memoryStream, cancellationToken: cancellationToken);
+        await AppendRecordAsync(appendBlobClient, memoryStream, cancellationToken);
     }
 
     public async Task<Experiment> SetExperimentDisplayAsync(
@@ -468,11 +478,7 @@ public class AzureBlobStorageService(
     {
         var containerClient = await this.ConnectAsync(projectName, cancellationToken);
         var appendBlobClient = containerClient.GetAppendBlobClient($"{experimentName}.jsonl");
-        var optimizing = containerClient.GetAppendBlobClient($"{experimentName}-optimizing.jsonl");
-        if (await optimizing.ExistsAsync(cancellationToken))
-        {
-            throw new HttpException(409, "experiment is currently being optimized.");
-        }
+        await AppendBlobCompaction.EnsureAvailableAsync(containerClient, experimentName, cancellationToken);
         if (!await appendBlobClient.ExistsAsync(cancellationToken))
         {
             throw new HttpException(404, "experiment not found.");
@@ -502,6 +508,10 @@ public class AzureBlobStorageService(
                     cancellationToken);
                 return;
             }
+            catch (RequestFailedException ex) when (AppendBlobCompaction.IsContention(ex) && ex.ErrorCode != "ConditionNotMet")
+            {
+                throw AppendBlobCompaction.Conflict();
+            }
             catch (RequestFailedException ex) when (ex.Status == 412)
             {
             }
@@ -526,11 +536,7 @@ public class AzureBlobStorageService(
         var containerClient = await this.ConnectAsync(projectName, cancellationToken);
 
         // ensure experiment is not being optimized
-        var optimizing = containerClient.GetAppendBlobClient($"{experimentName}-optimizing.jsonl");
-        if (await optimizing.ExistsAsync(cancellationToken))
-        {
-            throw new HttpException(409, "experiment is currently being optimized.");
-        }
+        await AppendBlobCompaction.EnsureAvailableAsync(containerClient, experimentName, cancellationToken);
 
         // set the metadata for baseline
         var appendBlobClient = containerClient.GetAppendBlobClient($"{experimentName}.jsonl");
@@ -553,18 +559,27 @@ public class AzureBlobStorageService(
         var containerClient = await this.ConnectAsync(projectName, cancellationToken);
 
         // ensure experiment is not being optimized
-        var optimizing = containerClient.GetAppendBlobClient($"{experimentName}-optimizing.jsonl");
-        if (await optimizing.ExistsAsync(cancellationToken))
-        {
-            throw new HttpException(409, "experiment is currently being optimized.");
-        }
+        await AppendBlobCompaction.EnsureAvailableAsync(containerClient, experimentName, cancellationToken);
 
         // add the result to the experiment
         var appendBlobClient = containerClient.GetAppendBlobClient($"{experimentName}.jsonl");
         var response = await appendBlobClient.ExistsAsync(cancellationToken);
         if (!response.Value) throw new HttpException(404, "experiment not found.");
         using var memoryStream = new MemoryStream(Encoding.UTF8.GetBytes(json + "\n"));
-        await appendBlobClient.AppendBlockAsync(memoryStream, cancellationToken: cancellationToken);
+        await AppendRecordAsync(appendBlobClient, memoryStream, cancellationToken);
+    }
+
+    private static async Task AppendRecordAsync(
+        AppendBlobClient appendBlobClient, Stream content, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await appendBlobClient.AppendBlockAsync(content, cancellationToken: cancellationToken);
+        }
+        catch (RequestFailedException exception) when (AppendBlobCompaction.IsContention(exception))
+        {
+            throw AppendBlobCompaction.Conflict();
+        }
     }
 
     public async Task AddResultAsync(string projectName, string experimentName, Result result, CancellationToken cancellationToken = default)
@@ -619,9 +634,11 @@ public class AzureBlobStorageService(
         bool includeResults = true,
         CancellationToken cancellationToken = default)
     {
+        await AppendBlobCompaction.EnsureAvailableAsync(containerClient, experimentName, cancellationToken);
         var blobName = $"{experimentName}.jsonl";
         var appendBlobClient = containerClient.GetAppendBlobClient(blobName);
         var properties = await appendBlobClient.GetPropertiesAsync(cancellationToken: cancellationToken);
+        if (properties.Value.LeaseStatus == LeaseStatus.Locked) throw AppendBlobCompaction.Conflict();
 
         // get content stream
         await using var contentStream = await GetExperimentContentStreamAsync(
@@ -697,7 +714,7 @@ public class AzureBlobStorageService(
                 {
                     return cachedStream;
                 }
-                return await DownloadAndCacheBlobAsync(appendBlobClient, cachedFileTemplate, cachedFilePath, cancellationToken);
+                return await DownloadAndCacheBlobAsync(appendBlobClient, cachedFileTemplate, cachedFilePath, etag, cancellationToken);
             }
             catch (IOException ex)
             {
@@ -707,7 +724,7 @@ public class AzureBlobStorageService(
         }
 
         // no cache folder configured (or cache failed), download directly to memory
-        return await DownloadToMemoryAsync(appendBlobClient, includeResults, cancellationToken);
+        return await DownloadToMemoryAsync(appendBlobClient, includeResults, etag, cancellationToken);
     }
 
     private bool TryGetCachedFileStream(
@@ -735,23 +752,45 @@ public class AzureBlobStorageService(
     private async Task<Stream> DownloadToMemoryAsync(
         AppendBlobClient appendBlobClient,
         bool includeResults,
+        ETag etag,
         CancellationToken cancellationToken)
     {
         HttpRange range = includeResults ? default : new HttpRange(0, 4096);
-        var response = await appendBlobClient.DownloadAsync(range, cancellationToken: cancellationToken);
         var memoryStream = new MemoryStream();
-        await response.Value.Content.CopyToAsync(memoryStream, cancellationToken);
-        memoryStream.Position = 0;
-        return memoryStream;
+        try
+        {
+            var response = await appendBlobClient.DownloadStreamingAsync(new BlobDownloadOptions
+            {
+                Range = range,
+                Conditions = new BlobRequestConditions { IfMatch = etag },
+            }, cancellationToken);
+            await using var content = response.Value.Content;
+            await content.CopyToAsync(memoryStream, cancellationToken);
+            memoryStream.Position = 0;
+            return memoryStream;
+        }
+        catch (RequestFailedException exception) when (AppendBlobCompaction.IsContention(exception))
+        {
+            memoryStream.Dispose();
+            throw AppendBlobCompaction.Conflict();
+        }
+        catch
+        {
+            memoryStream.Dispose();
+            throw;
+        }
     }
 
     private async Task<Stream> DownloadAndCacheBlobAsync(
         AppendBlobClient appendBlobClient,
         string cachedFileTemplate,
         string cachedFilePath,
+        ETag etag,
         CancellationToken cancellationToken)
     {
-        var response = await appendBlobClient.DownloadAsync(cancellationToken: cancellationToken);
+        // Buffer a conditioned complete read before publishing a cache entry.
+        // A failed range read must never leave a partial file under a valid ETag.
+        await using var content = await DownloadToMemoryAsync(appendBlobClient, true, etag, cancellationToken);
 
         // ensure cache folder exists
         var cacheFolder = Path.GetDirectoryName(cachedFilePath);
@@ -777,10 +816,16 @@ public class AzureBlobStorageService(
             }
         }
 
-        // download to file
+        var temporaryPath = Path.Combine(cacheFolder!, "." + Path.GetFileName(cachedFilePath) + "." + Guid.NewGuid().ToString("N") + ".tmp");
+        try
         {
-            using var fileStream = new FileStream(cachedFilePath, FileMode.Create, FileAccess.Write, FileShare.None);
-            await response.Value.Content.CopyToAsync(fileStream, cancellationToken);
+            await using (var fileStream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                await content.CopyToAsync(fileStream, cancellationToken);
+            File.Move(temporaryPath, cachedFilePath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
         }
 
         // read cached file into memory for consistent, fast performance
@@ -858,85 +903,14 @@ public class AzureBlobStorageService(
         return experiment;
     }
 
-    private async Task CopyAsync(AppendBlobClient sourceBlobClient, AppendBlobClient targetBlobClient, CancellationToken cancellationToken = default)
-    {
-        // log beginning of copy operation
-        logger.LogInformation("attempting to copy {s} to {t}...", sourceBlobClient.Uri, targetBlobClient.Uri);
-        var count = 0;
-
-        // get the metadata
-        var properties = await sourceBlobClient.GetPropertiesAsync(cancellationToken: cancellationToken);
-
-        // open the source blob
-        using var readStream = await sourceBlobClient.OpenReadAsync(cancellationToken: cancellationToken);
-        using var reader = new StreamReader(readStream);
-        var content = new StringBuilder();
-
-        // read from the source blob
-        string? line;
-        while ((line = await reader.ReadLineAsync(cancellationToken)) is not null)
-        {
-            if (content.Length + line.Length < 4 * 1024 * 1024)
-            {
-                content.Append(line + "\n");
-                continue;
-            }
-
-            // write to the target blob
-            using var memoryStream = new MemoryStream(Encoding.UTF8.GetBytes(content.ToString()));
-            await targetBlobClient.AppendBlockAsync(memoryStream, cancellationToken: cancellationToken);
-            content.Clear();
-            content.Append(line + "\n");
-            count++;
-        }
-
-        // flush anything left over
-        if (content.Length > 0)
-        {
-            using var memoryStream = new MemoryStream(Encoding.UTF8.GetBytes(content.ToString()));
-            await targetBlobClient.AppendBlockAsync(memoryStream, cancellationToken: cancellationToken);
-            count++;
-        }
-
-        // set the metadata
-        await targetBlobClient.SetMetadataAsync(properties.Value.Metadata, cancellationToken: cancellationToken);
-
-        // log end of copy operation
-        logger.LogInformation(
-            "successfully copied {s} to {t} (now with {x} blocks).",
-            sourceBlobClient.Uri,
-            targetBlobClient.Uri,
-            count);
-    }
-
     public async Task OptimizeExperimentAsync(string projectName, string experimentName, CancellationToken cancellationToken = default)
     {
         try
         {
             logger.LogDebug("attempting to optimize project {p}, experiment {e}...", projectName, experimentName);
 
-            // open the source blob
             var containerClient = await this.ConnectAsync(projectName, cancellationToken);
-            var sourceBlobClient = containerClient.GetAppendBlobClient($"{experimentName}.jsonl");
-
-            // create the target blob
-            var targetBlobClient = containerClient.GetAppendBlobClient($"{experimentName}-optimizing.jsonl");
-            await targetBlobClient.CreateAsync(cancellationToken: cancellationToken);
-
-            // copy from source to target
-            await this.CopyAsync(sourceBlobClient, targetBlobClient, cancellationToken);
-
-            // delete the source blob and then recreate it
-            await sourceBlobClient.DeleteAsync(cancellationToken: cancellationToken);
-            await sourceBlobClient.CreateAsync(cancellationToken: cancellationToken);
-
-            // copy from the target to source
-#pragma warning disable S2234 // Parameters should be passed in the correct order
-            await this.CopyAsync(targetBlobClient, sourceBlobClient, cancellationToken);
-#pragma warning restore S2234 // intended to support copying back
-
-            // delete the target blob
-            await targetBlobClient.DeleteAsync(cancellationToken: cancellationToken);
+            await new AppendBlobCompaction(logger).RunAsync(containerClient, experimentName, recoveryOnly: false, cancellationToken);
 
             logger.LogDebug("successfully optimized project {p}, experiment {e}.", projectName, experimentName);
         }
@@ -950,11 +924,44 @@ public class AzureBlobStorageService(
     public async Task<Stream> DownloadExperimentAsync(string projectName, string experimentName, CancellationToken cancellationToken = default)
     {
         var containerClient = await this.ConnectAsync(projectName, cancellationToken);
+        await AppendBlobCompaction.EnsureAvailableAsync(containerClient, experimentName, cancellationToken);
         var appendBlobClient = containerClient.GetAppendBlobClient($"{experimentName}.jsonl");
         var exists = await appendBlobClient.ExistsAsync(cancellationToken);
         if (!exists.Value) throw new HttpException(404, "experiment not found.");
-        var response = await appendBlobClient.DownloadStreamingAsync(cancellationToken: cancellationToken);
-        return response.Value.Content;
+        var properties = await appendBlobClient.GetPropertiesAsync(cancellationToken: cancellationToken);
+        if (properties.Value.LeaseStatus == LeaseStatus.Locked) throw AppendBlobCompaction.Conflict();
+        return await DownloadToMemoryAsync(appendBlobClient, true, properties.Value.ETag, cancellationToken);
+    }
+
+    public async Task RecoverCompactionsAsync(CancellationToken cancellationToken = default)
+    {
+        var projects = await GetProjectsAsync(cancellationToken);
+        foreach (var project in projects)
+        {
+            var container = await ConnectAsync(project.Name, cancellationToken);
+            await foreach (var blob in container.GetBlobsAsync(BlobTraits.Metadata, BlobStates.None, null, cancellationToken))
+            {
+                if (!blob.Name.StartsWith(AppendBlobCompaction.StatePrefix, StringComparison.Ordinal) ||
+                    !blob.Name.EndsWith(AppendBlobCompaction.StateSuffix, StringComparison.Ordinal) ||
+                    (blob.Metadata.TryGetValue("phase", out var phase) && phase == "complete" &&
+                     (!blob.Metadata.TryGetValue("cleanup_pending", out var cleanup) || cleanup != "true"))) continue;
+                var experiment = blob.Name[AppendBlobCompaction.StatePrefix.Length..^AppendBlobCompaction.StateSuffix.Length];
+                try
+                {
+                    await new AppendBlobCompaction(logger).RunAsync(container, experiment, recoveryOnly: true, cancellationToken);
+                }
+                catch (HttpException exception) when (exception.StatusCode == 409)
+                {
+                    logger.LogInformation("event_name=compaction.recovery_waiting project={project} experiment={experiment}",
+                        project.Name, experiment);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    logger.LogError(exception, "event_name=compaction.recovery_failed project={project} experiment={experiment}",
+                        project.Name, experiment);
+                }
+            }
+        }
     }
 
     private async Task<bool> ShouldBlobBeOptimizedAsync(Experiment experiment, CancellationToken cancellationToken)
