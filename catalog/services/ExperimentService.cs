@@ -496,7 +496,7 @@ public class ExperimentService(
         var experimentFiltered = experiment.Filter(includeTags, excludeTags);
         experiment.MetricDefinitions = metricDefinitions;
 
-        // get the results
+        // This experiment is request-local and is not aggregated again after this in-place reduction.
         var results = experiment.AggregateSetByEachResult(setName, experimentFiltered)
             ?? Enumerable.Empty<Result>();
 

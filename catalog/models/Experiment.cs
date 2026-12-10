@@ -553,15 +553,19 @@ public class Experiment()
         return output;
     }
 
+    /// <summary>
+    /// Reduces matching iteration metrics in place and returns the original results.
+    /// </summary>
+    /// <remarks>
+    /// This avoids copying large result sets. Callers must not reuse the input for further aggregation.
+    /// </remarks>
     public IEnumerable<Result>? AggregateSetByEachResult(string? set, IEnumerable<Result>? results = null)
     {
         if (string.IsNullOrEmpty(set)) return null;
         results ??= this.Results;
         if (results is null) return null;
 
-        var filtered = results.Where(x => x.Set == set)
-            .Select(result => result.CopyForAggregation())
-            .ToList();
+        var filtered = results.Where(x => x.Set == set);
         foreach (var result in filtered)
         {
             if (result.Metrics is null) continue;

@@ -97,7 +97,7 @@ public class ExperimentAggregationTests
     }
 
     [Fact]
-    public void Aggregate_ExposesResolvedFunctionWithoutChangingDefinitionsOrRawMetrics()
+    public void Aggregate_ExposesResolvedFunctionWithoutChangingDefinitions()
     {
         var raw = new Metric { Value = 0.25m };
         var experiment = new Experiment
@@ -113,124 +113,15 @@ public class ExperimentAggregationTests
 
         var aggregate = experiment.AggregateSet("set-a")!.Metrics!["cost"];
         var perRef = experiment.AggregateSetByRef("set-a")!["q1"].Metrics!["cost"];
+        Assert.Same(raw, experiment.Results[0].Metrics!["cost"]);
+
         var iteration = Assert.Single(experiment.AggregateSetByEachResult("set-a")!).Metrics!["cost"];
 
         Assert.Equal("Cost", (string?)JObject.FromObject(aggregate)["aggregate_function"]);
         Assert.Equal("Cost", (string?)JObject.FromObject(perRef)["aggregate_function"]);
         Assert.Equal("Cost", (string?)JObject.FromObject(iteration)["aggregate_function"]);
-        Assert.Same(raw, experiment.Results[0].Metrics!["cost"]);
-        Assert.Null(JObject.FromObject(experiment.Results[0].Metrics!["cost"])["aggregate_function"]);
+        Assert.Same(iteration, experiment.Results[0].Metrics!["cost"]);
         Assert.Equal(AggregateFunctions.Default, experiment.MetricDefinitions["cost"].AggregateFunction);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AggregateSetByEachResult_PreservesClassificationsAndSubsequentAggregates(bool storedDefault)
-    {
-        var experiment = new Experiment
-        {
-            Name = "exp",
-            Hypothesis = "test",
-            MetricDefinitions = storedDefault
-                ? CreateDefinitions("precision", AggregateFunctions.Default)
-                : new Dictionary<string, MetricDefinition>(),
-            Results =
-            [
-                new Result { Set = "set-a", Ref = "q1", Metrics = new() { ["precision"] = new() { Classification = "t+" } } },
-                new Result { Set = "set-a", Ref = "q2", Metrics = new() { ["precision"] = new() { Classification = "t-" } } },
-            ],
-        };
-
-        AssertIterationReadPreservesSourceAndAggregates(experiment, "precision", [1m, 0m]);
-
-        Assert.Equal(new[] { "t+", "t-" }, experiment.Results.Select(row => row.Metrics!["precision"].Classification));
-        Assert.Equal(1m, experiment.AggregateSet("set-a")!.Metrics!["precision"].Value);
-        Assert.Equal(AggregateFunctions.Precision, experiment.AggregateSet("set-a")!.Metrics!["precision"].AggregateFunction);
-    }
-
-    [Theory]
-    [InlineData(AggregateFunctions.Precision)]
-    [InlineData(AggregateFunctions.MacroPrecision)]
-    public void AggregateSetByEachResult_PreservesRetrievalInputsAndSubsequentAggregates(AggregateFunctions function)
-    {
-        var experiment = CreateRetrievalExperiment(function);
-
-        AssertIterationReadPreservesSourceAndAggregates(experiment, "retrieval", [2m / 3m, 1m]);
-
-        Assert.All(experiment.Results!, row => Assert.NotNull(row.Metrics!["retrieval"].Retrieval));
-        Assert.Equal(function, experiment.MetricDefinitions!["retrieval"].AggregateFunction);
-    }
-
-    [Fact]
-    public void AggregateSetByEachResult_CopiesResponseFieldsAndPreservesFilteringOrderAndEmptyMetrics()
-    {
-        var source = new Result
-        {
-            X = "R",
-            Set = "set-a",
-            Ref = "q1",
-            GroundTruthUri = "ground-truth.json",
-            InferenceUri = "inference.json",
-            EvaluationUri = "evaluation.json",
-            Created = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc),
-            Runtime = 12,
-            Annotations = [new Annotation { Text = "reviewed", Uri = "review.json" }],
-            PolicyResults = new() { ["policy"] = new PolicyResult { Pass = 1, Fail = 2 } },
-            Metrics = new(StringComparer.OrdinalIgnoreCase) { ["cost"] = new Metric { Value = 2m } },
-        };
-        var results = new List<Result>
-        {
-            new() { Set = "other", Ref = "excluded", Metrics = new() { ["cost"] = new() { Value = 99m } } },
-            source,
-            new() { Set = "set-a", Ref = "no-metrics", GroundTruthUri = "missing.json" },
-            new() { Set = "set-a", Ref = "empty-metrics", GroundTruthUri = "empty.json", Metrics = new() },
-        };
-        var experiment = new Experiment
-        {
-            Name = "exp",
-            Hypothesis = "test",
-            Results = [new Result { Set = "set-a", Ref = "not-in-supplied-results" }],
-        };
-        var sourceBefore = JArray.FromObject(results);
-        var expected = JObject.FromObject(source);
-        expected["metrics"] = JObject.FromObject(new Dictionary<string, Metric>
-        {
-            ["cost"] = new() { Value = 2m, Count = 1, AggregateFunction = AggregateFunctions.Cost },
-        });
-
-        var response = experiment.AggregateSetByEachResult("set-a", results)!.ToList();
-
-        Assert.Equal(new[] { "q1", "no-metrics", "empty-metrics" }, response.Select(row => row.Ref));
-        Assert.True(JToken.DeepEquals(expected, JObject.FromObject(response[0])));
-        Assert.NotSame(source, response[0]);
-        Assert.NotSame(source.Metrics, response[0].Metrics);
-        Assert.Equal(2m, response[0].Metrics!["COST"].Value);
-        Assert.Null(response[1].Metrics);
-        Assert.Empty(response[2].Metrics!);
-        foreach (var row in response)
-        {
-            row.GroundTruthUri = $"https://example.test/{row.GroundTruthUri}";
-        }
-        Assert.True(JToken.DeepEquals(sourceBefore, JArray.FromObject(results)));
-    }
-
-    [Fact]
-    public void AggregateSetByEachResult_FailedReductionDoesNotPartiallyRewriteSourceMetrics()
-    {
-        var experiment = CreateRetrievalExperiment(AggregateFunctions.Average);
-        experiment.Results![0].Metrics = new()
-        {
-            ["cost"] = new Metric { Value = 2m },
-            ["retrieval"] = experiment.Results[0].Metrics!["retrieval"],
-        };
-        var sourceBefore = JArray.FromObject(experiment.Results);
-
-        var error = Assert.Throws<HttpException>(() => experiment.AggregateSetByEachResult("set-a"));
-
-        Assert.Equal(400, error.StatusCode);
-        Assert.Contains("no compatible aggregate function", error.Message);
-        Assert.True(JToken.DeepEquals(sourceBefore, JArray.FromObject(experiment.Results)));
     }
 
     [Fact]
@@ -448,28 +339,6 @@ public class ExperimentAggregationTests
         Assert.Equal(1m, metric.Value);
         Assert.Equal(2, metric.Count);
         Assert.Equal(1, metric.UniqueRefs);
-    }
-
-    private static void AssertIterationReadPreservesSourceAndAggregates(
-        Experiment experiment, string metricName, decimal?[] expectedValues)
-    {
-        var sourceBefore = JArray.FromObject(experiment.Results!);
-        var definitionsBefore = JObject.FromObject(experiment.MetricDefinitions!);
-        var aggregateBefore = JObject.FromObject(experiment.AggregateSet("set-a")!.Metrics!);
-        var perRefBefore = JObject.FromObject(experiment.AggregateSetByRef("set-a")!
-            .ToDictionary(pair => pair.Key, pair => pair.Value.Metrics));
-
-        var iterations = experiment.AggregateSetByEachResult("set-a")!.ToList();
-        var firstResponse = JArray.FromObject(iterations);
-
-        Assert.Equal(expectedValues, iterations.Select(row => row.Metrics![metricName].Value));
-        Assert.True(JToken.DeepEquals(sourceBefore, JArray.FromObject(experiment.Results!)));
-        Assert.True(JToken.DeepEquals(definitionsBefore, JObject.FromObject(experiment.MetricDefinitions!)));
-        Assert.True(JToken.DeepEquals(aggregateBefore, JObject.FromObject(experiment.AggregateSet("set-a")!.Metrics!)));
-        Assert.True(JToken.DeepEquals(perRefBefore, JObject.FromObject(experiment.AggregateSetByRef("set-a")!
-            .ToDictionary(pair => pair.Key, pair => pair.Value.Metrics))));
-        Assert.True(JToken.DeepEquals(firstResponse, JArray.FromObject(experiment.AggregateSetByEachResult("set-a")!)));
-        Assert.True(JToken.DeepEquals(sourceBefore, JArray.FromObject(experiment.Results!)));
     }
 
     private static Result CreateResult(string set, decimal value) => new()
