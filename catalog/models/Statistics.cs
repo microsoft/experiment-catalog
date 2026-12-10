@@ -26,7 +26,7 @@ public class Statistics : StorageRecord
     public int NumSamples { get; set; }
 
     [JsonProperty("confidence_level")]
-    public decimal ConfidenceLevel { get; set; }
+    public double ConfidenceLevel { get; set; }
 
     [JsonProperty("metrics", NullValueHandling = NullValueHandling.Ignore)]
     public Dictionary<string, Metric>? Metrics { get; set; }
