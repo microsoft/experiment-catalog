@@ -38,4 +38,11 @@ public class Result : StorageRecord
 
     [JsonProperty("runtime", NullValueHandling = NullValueHandling.Ignore)]
     public int? Runtime { get; set; }
+
+    internal Result CopyForAggregation()
+    {
+        var copy = (Result)MemberwiseClone();
+        copy.Metrics = Metrics is null ? null : new Dictionary<string, Metric>(Metrics, Metrics.Comparer);
+        return copy;
+    }
 }

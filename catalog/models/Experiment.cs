@@ -559,7 +559,9 @@ public class Experiment()
         results ??= this.Results;
         if (results is null) return null;
 
-        var filtered = results.Where(x => x.Set == set);
+        var filtered = results.Where(x => x.Set == set)
+            .Select(result => result.CopyForAggregation())
+            .ToList();
         foreach (var result in filtered)
         {
             if (result.Metrics is null) continue;
