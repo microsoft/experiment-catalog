@@ -19,7 +19,7 @@ Run from repository root:
 | Full test suite         | `make test`     |
 | Security scanning       | `make security` |
 | CI-equivalent local run | `make ci`       |
-| TLA+ model check        | `make formal`   |
+| TLA+ and Z3 checks      | `make formal`   |
 
 ## Constraints And Guardrails
 
@@ -41,7 +41,7 @@ Run from repository root:
 | `evaluation/`        | Python-based evaluation scripts                                                                  |
 | `ui/`                | Svelte 5 SPA with Vite                                                                           |
 | `catalog.Dockerfile` | Container image for catalog + UI                                                                 |
-| `formal/`            | TLA+ models of concurrency protocols, checked in CI by `make formal`                             |
+| `formal/`            | TLA+ models of concurrency protocols and Z3 models of numeric code, checked in CI by `make formal` |
 
 ## Architecture Boundaries
 
