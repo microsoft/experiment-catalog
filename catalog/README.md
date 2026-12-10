@@ -776,6 +776,20 @@ recovery placeholder is kept. Old root-level copies still referenced by a journa
 are recovered/cleaned normally; unreferenced root-level files are preserved for
 operator inspection rather than guessed to be temporary data.
 
+Recovery and scheduled optimization shuffle projects and their candidates on
+each run so interrupted scans do not always favor the same items. Copy-specific
+storage failures are logged and skipped; project discovery failures within a
+scan are isolated to that project. Scheduled optimization also logs and skips
+individual experiment failures. Cancellation or an inability to confirm global
+ownership stops the run instead of being treated as an item failure.
+
+The source lease, not a lingering journal reference, determines whether an
+orphan recovery copy still needs protection. Incomplete restoration retains
+the source lease; release follows verification of the restored source. After
+release, a leftover copy is disposable even when its ETag no longer matches the
+journal. The orphan sweep conditions deletion on the ETag it listed, protecting
+against replacement between listing and deletion.
+
 Do not delete control/recovery blobs, break a source lease, or run the old
 delete/recreate optimizer to clear contention. These actions can discard the only
 complete copy or permit writes into a partial experiment. A corrupt or unverifiable

@@ -242,22 +242,33 @@ internal sealed class AppendBlobCompaction(ILogger logger, BlobCompactionOwnersh
             state.RetiredCopies.Clear();
             await SaveAsync(control, state, token);
         }
-        catch (Exception exception) when (exception is RequestFailedException or OperationCanceledException or IOException)
+        catch (Exception exception) when (!token.IsCancellationRequested && !ownership.Token.IsCancellationRequested &&
+            exception is RequestFailedException or IOException)
         {
-            logger.LogWarning("event_name={event_name} run_id={run_id} trace_id={trace_id}",
-                "compaction.cleanup_pending", state.RunId, Activity.Current?.TraceId.ToString());
+            logger.LogWarning(exception, "event_name={event_name} run_id={run_id} trace_id={trace_id} project={project} blob={blob}",
+                "compaction.cleanup_pending", state.RunId, Activity.Current?.TraceId.ToString(), container.Name, control.Name);
         }
     }
 
     internal async Task CleanupOrphansAsync(BlobContainerClient container, CancellationToken cancellationToken)
     {
+        using var activity = new Activity("catalog.compaction.orphan_cleanup").Start();
+        var runId = Guid.NewGuid().ToString("N");
+        var candidates = new List<BlobItem>();
         await foreach (var blob in container.GetBlobsAsync(BlobTraits.None, BlobStates.None, StatePrefix, cancellationToken))
         {
             var name = blob.Name[StatePrefix.Length..];
             var separator = name.LastIndexOf("-optimizing-", StringComparison.Ordinal);
             if (separator <= 0 || !name.EndsWith(".jsonl", StringComparison.Ordinal) ||
                 !Guid.TryParseExact(name[(separator + 12)..^6], "N", out _)) continue;
-            var source = container.GetBlobClient(name[..separator] + ".jsonl");
+            candidates.Add(blob);
+        }
+        foreach (var blob in candidates.Shuffle())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var separator = blob.Name.LastIndexOf("-optimizing-", StringComparison.Ordinal);
+            var experiment = blob.Name[StatePrefix.Length..separator];
+            var source = container.GetBlobClient(experiment + ".jsonl");
             try
             {
                 var properties = await source.GetPropertiesAsync(cancellationToken: cancellationToken);
@@ -267,9 +278,17 @@ internal sealed class AppendBlobCompaction(ILogger logger, BlobCompactionOwnersh
                     conditions: new BlobRequestConditions { IfMatch = blob.Properties.ETag },
                     cancellationToken: cancellationToken);
             }
-            catch (RequestFailedException exception) when (exception.Status == 404 || IsContention(exception))
+            catch (RequestFailedException exception) when (!cancellationToken.IsCancellationRequested &&
+                !ownership.Token.IsCancellationRequested && (exception.Status == 404 || IsContention(exception)))
             {
                 // Preserve copies with missing sources or changed generations.
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
+                !ownership.Token.IsCancellationRequested && exception is RequestFailedException or IOException)
+            {
+                logger.LogWarning(exception,
+                    "event_name=compaction.orphan_cleanup_failed run_id={run_id} trace_id={trace_id} project={project} experiment={experiment} blob={blob}",
+                    runId, Activity.Current?.TraceId.ToString(), container.Name, experiment, blob.Name);
             }
         }
     }

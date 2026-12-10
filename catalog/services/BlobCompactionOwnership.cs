@@ -58,12 +58,18 @@ internal sealed class BlobCompactionOwnership : IAsyncDisposable
     {
         try
         {
+            Token.ThrowIfCancellationRequested();
             await lease.RenewAsync(cancellationToken: Token);
         }
         catch (RequestFailedException exception) when (AppendBlobCompaction.IsContention(exception))
         {
             lifetime.Cancel();
             throw AppendBlobCompaction.Conflict();
+        }
+        catch (Exception)
+        {
+            lifetime.Cancel();
+            throw;
         }
     }
 

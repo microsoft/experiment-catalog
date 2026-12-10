@@ -115,6 +115,16 @@ or run fields. `compaction.owner_busy` is an expected debug event when another
 instance or manual request holds global control.
 `compaction.recovery_waiting`, `compaction.recovery_failed`, and
 `compaction.recovery_scan_failed` identify maintenance discovery/ownership issues.
+`compaction.orphan_cleanup_failed` identifies a skipped copy and includes the
+exception, `project`, `experiment`, `blob`, `run_id`, and `trace_id`.
+`compaction.recovery_project_failed` and `compaction.optimization_project_failed`
+include the exception, `project`, `run_id`, and `trace_id` when a project cannot
+be processed but other projects can continue. `compaction.optimization_failed`
+also includes `experiment` for a skipped optimization candidate, including setup
+and eligibility failures. Scan-level run IDs identify the current recovery,
+orphan-cleanup, or scheduled-optimization pass rather than a durable journal.
+Cancellation and global ownership-check failures propagate instead of being
+logged as skippable item failures.
 An owner may need up to 60 seconds to expire before another instance can recover.
 Alert on repeated recovery failures or a non-complete control record persisting
 across multiple recovery scans, or a source remaining leased across scans even
