@@ -3,7 +3,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Identity.Client.Extensions.Msal;
 using NetBricks;
 
 namespace Catalog;
@@ -39,6 +38,10 @@ public class AzureBlobStorageMaintenanceService(
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 break;
+            }
+            catch (HttpException exception) when (exception.StatusCode == 409)
+            {
+                logger.LogDebug("event_name=compaction.owner_busy");
             }
             catch (Exception ex)
             {
@@ -101,6 +104,10 @@ public class AzureBlobStorageMaintenanceService(
             {
                 logger.LogInformation("AzureBlobStorageMaintenanceService is shutting down.");
                 break;
+            }
+            catch (HttpException exception) when (exception.StatusCode == 409)
+            {
+                logger.LogDebug("event_name=compaction.owner_busy");
             }
             catch (Exception ex)
             {
