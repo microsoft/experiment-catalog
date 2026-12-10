@@ -53,10 +53,10 @@ Properties:
 | `4_crash_strands`  | 1 reader + 1 compactor + recovery, 1 abort | PASS: was [#179](https://github.com/microsoft/experiment-catalog/issues/179), fixed by #191 |
 | `5_retry_wipes`    | 1 writer + 2 runs + recovery, 1 abort      | PASS: was [#180](https://github.com/microsoft/experiment-catalog/issues/180), fixed by #191 |
 | `6_two_replicas`   | 1 writer + 2 compactors                    | PASS: was [#181](https://github.com/microsoft/experiment-catalog/issues/181) and [#183](https://github.com/microsoft/experiment-catalog/issues/183), fixed by #191 |
-| `7_stale_owner`    | 2 compactors + recovery, 1 stall           | **RecoversWhenQuiescent violated** (see below) |
-| `8_orphan_copy`    | 2 compactors + recovery, 1 stall           | **NoOrphanCopies violated** (see below) |
+| `7_stale_owner`    | 2 compactors + recovery, 1 stall           | **RecoversWhenQuiescent violated**: [#192](https://github.com/microsoft/experiment-catalog/issues/192) |
+| `8_orphan_copy`    | 2 compactors + recovery, 1 stall           | **NoOrphanCopies violated**: [#193](https://github.com/microsoft/experiment-catalog/issues/193) |
 
-### 7: a stalled owner's late source lease bricks the experiment
+### 7: a stalled owner's late source lease bricks the experiment (#192)
 
 1. O1 holds the control lease, saves `LeaseIds=[L1]`, and sends `Acquire(L1)` on the source.
 2. O1 stalls for more than 60 s (or the request is delayed in flight). Its control lease expires.
@@ -74,7 +74,7 @@ lease. Possible fixes: treat a locked source under phase `complete` (while
 holding the control lease) as orphaned and break it, keep the full lease
 history, or have the recovery scan check the source lease state.
 
-### 8: a stalled owner recreates a deleted recovery copy
+### 8: a stalled owner recreates a deleted recovery copy (#193)
 
 O1 picks recovery name R1 and stalls before `CreateAsync(R1)`. O2 takes over,
 retires R1, finishes, and cleanup deletes R1. O1's delayed create then succeeds
