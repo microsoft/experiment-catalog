@@ -36,7 +36,7 @@ To configure the solution, you must provide the following environment variables.
 
 - **MIN_ITERATIONS_TO_CALC_PVALUES** [DEFAULT: 5]: The minimum number of iterations required before p-values can be calculated.
 
-- **CONFIDENCE_LEVEL** [DEFAULT: 0.95]: The confidence level to use for statistical calculations. Must be greater than 0 and less than 1.
+- **CONFIDENCE_LEVEL** [DEFAULT: 0.95]: The confidence level to use for statistical calculations. Parsed as a double using the process's current culture, consistent with NetBricks (for example, `0.95` in `en-US` or `0,95` in `de-DE`). Must be finite, greater than 0, and less than 1.
 
 - **PRECISION_FOR_CALC_VALUES** [DEFAULT: 4]: The number of decimal places to use for calculated values.
 

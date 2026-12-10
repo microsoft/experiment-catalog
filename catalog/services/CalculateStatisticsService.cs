@@ -263,7 +263,7 @@ public class CalculateStatisticsService(
         bootstrapMeans.Sort();
 
         var (lowerIndex, upperIndex) = CalculateConfidenceIntervalIndices(
-            bootstrapMeans.Count, config.CONFIDENCE_LEVEL);
+            bootstrapMeans.Count, (decimal)config.CONFIDENCE_LEVEL);
 
         return (bootstrapMeans[lowerIndex], bootstrapMeans[upperIndex]);
     }

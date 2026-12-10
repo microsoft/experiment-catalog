@@ -316,7 +316,7 @@ public class ComparisonOverrideTests
                 new Statistics
                 {
                     BaselineExperiment = "experiment", BaselineSet = "baseline", Set = "candidate",
-                    BaselineResultCount = 2, SetResultCount = 2, NumSamples = 10000, ConfidenceLevel = 0.95m,
+                    BaselineResultCount = 2, SetResultCount = 2, NumSamples = 10000, ConfidenceLevel = 0.95,
                     Metrics = new() { ["score"] = new Metric { PValue = 0.01m } },
                 },
             ],

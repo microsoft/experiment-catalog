@@ -15,7 +15,7 @@ public interface IConfig
     int CALC_PVALUES_USING_X_SAMPLES { get; set; }
     int CALC_PVALUES_EVERY_X_MINUTES { get; set; }
     int MIN_ITERATIONS_TO_CALC_PVALUES { get; set; }
-    decimal CONFIDENCE_LEVEL { get; set; }
+    double CONFIDENCE_LEVEL { get; set; }
     int PRECISION_FOR_CALC_VALUES { get; set; }
     string? PATH_TEMPLATE { get; set; }
     string? AZURE_STORAGE_ACCOUNT_NAME_FOR_SUPPORT_DOCS { get; set; }
