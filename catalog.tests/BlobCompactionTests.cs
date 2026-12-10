@@ -12,6 +12,7 @@ using Azure.Core.Pipeline;
 using Azure.Identity;
 using Azure.Storage.Blobs;
 using Catalog;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NetBricks;
 using Newtonsoft.Json.Linq;
@@ -142,6 +143,334 @@ public class BlobCompactionTests
 
         Assert.Equal(409, Assert.IsType<HttpException>(error).StatusCode);
         Assert.Equal(Original, store.Text("experiment.jsonl"));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task LateSourceLeaseIsRecoveredEvenAfterAnotherOwnerCompletes(bool restored, bool anotherCompaction)
+    {
+        using var store = CreateStore();
+        var reached = Signal();
+        var resume = Signal();
+        var paused = false;
+        store.BeforeRequest = async request =>
+        {
+            if (!paused && request.Name == "experiment.jsonl" &&
+                request.Headers.GetValueOrDefault("x-ms-lease-action") == "acquire")
+            {
+                paused = true;
+                reached.SetResult();
+                await resume.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            if (restored && paused && request.Name == ".compaction/experiment-compaction.json" && request.IsReset &&
+                JObject.Parse(Encoding.UTF8.GetString(request.Body))["Phase"]?.Value<string>() == "complete")
+                throw new IOException("second owner stopped after restoring and releasing the source");
+        };
+        var first = CreateService(store).OptimizeExperimentAsync("project", "experiment");
+        await reached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        ExpireControlLease(store);
+        await CreateService(store).RecoverCompactionsAsync();
+        if (anotherCompaction) await CreateService(store).OptimizeExperimentAsync("project", "experiment");
+        store.Blobs["experiment.jsonl"].Content = [.. store.Blobs["experiment.jsonl"].Content,
+            .. Encoding.UTF8.GetBytes("{\"x\":\"R\",\"set\":\"set-a\",\"ref\":\"after-takeover\"}\n")];
+        store.Blobs["experiment.jsonl"].Version++;
+        resume.SetResult();
+        Assert.NotNull(await Record.ExceptionAsync(() => first));
+        Assert.NotNull(store.Blobs["experiment.jsonl"].Lease);
+        store.BeforeRequest = null;
+
+        await CreateService(store).RecoverCompactionsAsync();
+
+        Assert.Null(store.Blobs["experiment.jsonl"].Lease);
+        var experiment = await CreateService(store).GetExperimentAsync("project", "experiment");
+        Assert.Equal(2, experiment.Results!.Count);
+        Assert.Contains(experiment.Results, result => result.Ref == "after-takeover");
+        await CreateService(store).AddResultAsync("project", "experiment", new Result { Set = "set-a", Ref = "after-recovery" });
+        Assert.Single(await CreateService(store).GetExperimentsAsync("project"));
+    }
+
+    [Fact]
+    public async Task LateRecoveryCopyCreationIsRemovedByASubsequentScan()
+    {
+        using var store = CreateStore();
+        var reached = Signal();
+        var resume = Signal();
+        var paused = false;
+        string? lateCopy = null;
+        store.BeforeRequest = async request =>
+        {
+            if (!paused && request.Name.Contains("-optimizing-", StringComparison.Ordinal) && request.IsReset)
+            {
+                paused = true;
+                lateCopy = request.Name;
+                reached.SetResult();
+                await resume.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+        };
+        var first = CreateService(store).OptimizeExperimentAsync("project", "experiment");
+        await reached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        ExpireControlLease(store);
+        await CreateService(store).RecoverCompactionsAsync();
+        resume.SetResult();
+        Assert.NotNull(await Record.ExceptionAsync(() => first));
+        Assert.True(store.Blobs.ContainsKey(lateCopy!));
+        store.BeforeRequest = null;
+
+        await CreateService(store).RecoverCompactionsAsync();
+
+        Assert.DoesNotContain(store.Blobs.Keys, name => name.Contains("-optimizing-", StringComparison.Ordinal));
+        Assert.Equal(Original, store.Text("experiment.jsonl"));
+        Assert.Null(store.Blobs["experiment.jsonl"].Lease);
+    }
+
+    [Fact]
+    public async Task GlobalControlSerializesDifferentExperimentsButNotTheirProducers()
+    {
+        using var store = CreateStore();
+        store.Seed("other.jsonl", "{\"name\":\"other\",\"hypothesis\":\"test\"}\n" + ResultRecord);
+        var reached = Signal();
+        var resume = Signal();
+        store.BeforeRequest = async request =>
+        {
+            if (request.Name == "experiment.jsonl" && request.IsReset)
+            {
+                reached.SetResult();
+                await resume.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+        };
+        var first = CreateService(store).OptimizeExperimentAsync("project", "experiment");
+        await reached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var error = await Record.ExceptionAsync(() => CreateService(store).OptimizeExperimentAsync("project", "other"));
+        await CreateService(store).AddResultAsync("project", "other", new Result { Set = "set-a", Ref = "concurrent" });
+        resume.SetResult();
+        await first;
+
+        Assert.Equal(409, Assert.IsType<HttpException>(error).StatusCode);
+        Assert.Equal(2, (await CreateService(store).GetExperimentAsync("project", "other")).Results!.Count);
+    }
+
+    [Fact]
+    public async Task DelayedStateWriteCannotOverwriteACompletedTakeover()
+    {
+        using var store = CreateStore();
+        var reached = Signal();
+        var resume = Signal();
+        var paused = false;
+        store.BeforeRequest = async request =>
+        {
+            if (!paused && request.Name == ".compaction/experiment-compaction.json" && request.IsReset &&
+                JObject.Parse(Encoding.UTF8.GetString(request.Body))["Phase"]?.Value<string>() == "restoring")
+            {
+                paused = true;
+                reached.SetResult();
+                await resume.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+        };
+        var first = CreateService(store).OptimizeExperimentAsync("project", "experiment");
+        await reached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        ExpireControlLease(store);
+        await CreateService(store).RecoverCompactionsAsync();
+        var completed = store.Text(".compaction/experiment-compaction.json");
+        await CreateService(store).AddResultAsync("project", "experiment", new Result { Set = "set-a", Ref = "after" });
+        resume.SetResult();
+        Assert.Equal(409, (await Assert.ThrowsAsync<HttpException>(() => first)).StatusCode);
+
+        Assert.Equal(completed, store.Text(".compaction/experiment-compaction.json"));
+        Assert.Equal(2, (await CreateService(store).GetExperimentAsync("project", "experiment")).Results!.Count);
+        Assert.Null(store.Blobs["experiment.jsonl"].Lease);
+    }
+
+    [Fact]
+    public async Task OrphanSweepOnlyDeletesOwnedCopiesWithAnUnlockedExistingSource()
+    {
+        using var store = CreateStore();
+        var orphan = ".compaction/experiment-optimizing-" + Guid.NewGuid().ToString("N") + ".jsonl";
+        var missing = ".compaction/missing-optimizing-" + Guid.NewGuid().ToString("N") + ".jsonl";
+        var ordinary = "experiment-optimizing-" + Guid.NewGuid().ToString("N") + ".jsonl";
+        store.Seed(orphan, Original);
+        store.Seed(missing, Original);
+        store.Seed(ordinary, "{\"name\":\"" + ordinary[..^6] + "\"}\n");
+        store.Seed("experiment-optimizing.jsonl", Original);
+        store.Seed(".compaction/unrelated.jsonl", "preserve");
+        store.BeforeRequest = request =>
+        {
+            if (request.Name == orphan && request.Method == "DELETE")
+                store.Blobs[orphan].Version++;
+            return Task.CompletedTask;
+        };
+
+        await CreateService(store).RecoverCompactionsAsync();
+        Assert.True(store.Blobs.ContainsKey(orphan));
+        store.BeforeRequest = null;
+        await CreateService(store).RecoverCompactionsAsync();
+
+        Assert.False(store.Blobs.ContainsKey(orphan));
+        Assert.True(store.Blobs.ContainsKey(missing));
+        Assert.True(store.Blobs.ContainsKey(ordinary));
+        Assert.Equal(Original, store.Text("experiment-optimizing.jsonl"));
+        Assert.Equal("preserve", store.Text(".compaction/unrelated.jsonl"));
+    }
+
+    [Theory]
+    [InlineData("snapshots")]
+    [InlineData("io")]
+    [InlineData("listing")]
+    public async Task RecoveryFailureDoesNotPreventOtherCopiesOrProjectsFromRecovering(string failure)
+    {
+        using var store = CreateStore();
+        store.Seed("experiment.jsonl", Original, container: "other");
+        await CreateService(store).OptimizeExperimentAsync("other", "experiment");
+        var state = JObject.Parse(Encoding.UTF8.GetString(store.Containers["other"][".compaction/experiment-compaction.json"].Content));
+        store.Containers["other"]["experiment.jsonl"].Lease = state["LeaseIds"]![0]!.Value<string>();
+        var failedCopy = ".compaction/experiment-optimizing-" + Guid.NewGuid().ToString("N") + ".jsonl";
+        var goodCopy = ".compaction/experiment-optimizing-" + Guid.NewGuid().ToString("N") + ".jsonl";
+        store.Seed(failedCopy, Original);
+        store.Seed(goodCopy, Original);
+        var logger = new RecordingLogger();
+        var injected = false;
+        store.BeforeRequest = request =>
+        {
+            if (request.Container == "project" &&
+                (failure == "listing" ? request.Component == "list" : request.Name == failedCopy && request.Method == "DELETE"))
+            {
+                injected = true;
+                if (failure == "io") throw new IOException("copy unavailable");
+                throw new RequestFailedException(409, "injected storage failure", "SnapshotsPresent", null);
+            }
+            return Task.CompletedTask;
+        };
+
+        await CreateService(store, logger: logger).RecoverCompactionsAsync();
+
+        Assert.True(injected);
+        Assert.True(store.Blobs.ContainsKey(failedCopy));
+        if (failure != "listing") Assert.False(store.Blobs.ContainsKey(goodCopy));
+        Assert.Null(store.Containers["other"]["experiment.jsonl"].Lease);
+        Assert.Equal(Original, Encoding.UTF8.GetString(store.Containers["other"]["experiment.jsonl"].Content));
+        Assert.Contains(logger.Entries, entry => entry.Exception is not null &&
+            entry.Message.Contains("project=project", StringComparison.Ordinal) &&
+            entry.Message.Contains(failure == "listing" ? "compaction.recovery_project_failed" : failedCopy, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("cancel")]
+    [InlineData("ownership")]
+    [InlineData("renewal")]
+    [InlineData("operation-canceled")]
+    public async Task OrphanSweepStopsOnCancellationOrOwnershipLoss(string failure)
+    {
+        using var store = CreateStore();
+        using var cancellation = new CancellationTokenSource();
+        var orphan = ".compaction/experiment-optimizing-" + Guid.NewGuid().ToString("N") + ".jsonl";
+        store.Seed(orphan, Original);
+        store.BeforeRequest = request =>
+        {
+            if (failure == "renewal" && request.Name == ".experiment-catalog-compaction" &&
+                request.Headers.GetValueOrDefault("x-ms-lease-action") == "renew")
+                throw new RequestFailedException(503, "ownership could not be confirmed", "ServerBusy", null);
+            if (failure == "operation-canceled" && request.Name == orphan && request.Method == "DELETE")
+                throw new OperationCanceledException("interrupted cleanup");
+            return Task.CompletedTask;
+        };
+        store.AfterRequest = request =>
+        {
+            if (request.Name == "experiment.jsonl" && request.Method == "HEAD")
+            {
+                if (failure == "cancel") cancellation.Cancel();
+                if (failure == "ownership") ExpireControlLease(store);
+            }
+            return Task.CompletedTask;
+        };
+
+        var error = await Record.ExceptionAsync(() => CreateService(store).RecoverCompactionsAsync(cancellation.Token));
+
+        if (failure == "ownership") Assert.Equal(409, Assert.IsType<HttpException>(error).StatusCode);
+        else if (failure == "renewal") Assert.Equal(503, Assert.IsType<RequestFailedException>(error).Status);
+        else Assert.IsAssignableFrom<OperationCanceledException>(error);
+        Assert.True(store.Blobs.ContainsKey(orphan));
+        Assert.DoesNotContain(store.Requests, request => request.Name == orphan && request.Method == "DELETE");
+    }
+
+    [Fact]
+    public async Task RecoveryStopsWhenGlobalOwnershipIsLostInsideAJournal()
+    {
+        using var store = CreateStore();
+        await CreateService(store).OptimizeExperimentAsync("project", "experiment");
+        var state = JObject.Parse(store.Text(".compaction/experiment-compaction.json"));
+        store.Blobs["experiment.jsonl"].Lease = state["LeaseIds"]![0]!.Value<string>();
+        store.AfterRequest = request =>
+        {
+            if (request.Name == "experiment.jsonl" && request.Method == "HEAD") ExpireControlLease(store);
+            return Task.CompletedTask;
+        };
+
+        var error = await Assert.ThrowsAsync<HttpException>(() => CreateService(store).RecoverCompactionsAsync());
+
+        Assert.Equal(409, error.StatusCode);
+        Assert.NotNull(store.Blobs["experiment.jsonl"].Lease);
+    }
+
+    [Theory]
+    [InlineData("project")]
+    [InlineData("experiment")]
+    public async Task ScheduledOptimizationLogsFailuresAndContinues(string failure)
+    {
+        using var store = CreateStore();
+        store.Seed("experiment.jsonl", Original, container: "other");
+        store.Seed("healthy.jsonl", "{\"name\":\"healthy\",\"hypothesis\":\"test\"}\n" + ResultRecord);
+        var logger = new RecordingLogger();
+        var injected = false;
+        store.BeforeRequest = request =>
+        {
+            if (request.Container == "project" &&
+                (failure == "project" ? request.Component == "list" :
+                    request.Name == ".compaction/experiment-compaction.json" && request.IsReset))
+            {
+                injected = true;
+                throw new IOException("injected optimization setup failure");
+            }
+            return Task.CompletedTask;
+        };
+
+        await CreateService(store, new Config { MINUTES_TO_BE_IDLE = 0 }, logger).OptimizeAsync();
+
+        Assert.True(injected);
+        Assert.Equal(1, store.Containers["other"]["experiment.jsonl"].Blocks);
+        if (failure == "experiment") Assert.Equal(1, store.Blobs["healthy.jsonl"].Blocks);
+        Assert.Contains(logger.Entries, entry => entry.Exception is not null &&
+            entry.Message.Contains(failure == "project" ? "compaction.optimization_project_failed" : "compaction.optimization_failed",
+                StringComparison.Ordinal) &&
+            entry.Message.Contains("project=project", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SweepMayRemoveChangedBackupAfterVerifiedRestorationWithoutReplayingIt()
+    {
+        using var store = CreateStore();
+        store.BeforeRequest = request =>
+        {
+            if (request.Name.Contains("-optimizing-", StringComparison.Ordinal) && request.Method == "DELETE")
+                throw new IOException("cleanup unavailable");
+            return Task.CompletedTask;
+        };
+        var service = CreateService(store);
+        await service.OptimizeExperimentAsync("project", "experiment");
+        await service.AddResultAsync("project", "experiment", new Result { Set = "set-a", Ref = "after" });
+        var restored = store.Text("experiment.jsonl");
+        var backup = store.Blobs.Single(pair => pair.Key.Contains("-optimizing-", StringComparison.Ordinal));
+        backup.Value.Content = Encoding.UTF8.GetBytes("changed disposable backup");
+        backup.Value.Version++;
+        store.BeforeRequest = null;
+
+        await service.RecoverCompactionsAsync();
+        await service.RecoverCompactionsAsync();
+
+        Assert.Equal(restored, store.Text("experiment.jsonl"));
+        Assert.Null(store.Blobs["experiment.jsonl"].Lease);
+        Assert.False(store.Blobs.ContainsKey(backup.Key));
+        Assert.Equal("false", store.Blobs[".compaction/experiment-compaction.json"].Metadata["cleanup_pending"]);
     }
 
     [Fact]
@@ -293,7 +622,7 @@ public class BlobCompactionTests
         };
         var originalOwner = CreateService(store).OptimizeExperimentAsync("project", "experiment");
         await resetReached.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        store.ExpireLease(".compaction/experiment-compaction.json");
+        ExpireControlLease(store);
         await CreateService(store).RecoverCompactionsAsync();
         await CreateService(store).AddResultAsync("project", "experiment", new Result { Set = "set-a", Ref = "after-takeover" });
         resume.SetResult();
@@ -428,9 +757,11 @@ public class BlobCompactionTests
         backup.Content[0] = (byte)'X';
 
         await Assert.ThrowsAsync<InvalidDataException>(() => CreateService(store).OptimizeExperimentAsync("project", "experiment"));
+        await CreateService(store).RecoverCompactionsAsync();
 
         Assert.Equal(Original, store.Text("experiment.jsonl"));
         Assert.NotNull(store.Blobs["experiment.jsonl"].Lease);
+        Assert.Contains(store.Blobs.Keys, name => name.Contains("-optimizing-", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -488,6 +819,34 @@ public class BlobCompactionTests
         Assert.DoesNotContain(store.Blobs.Keys, name => name.Contains("-optimizing-", StringComparison.Ordinal));
         Assert.Equal("false", store.Blobs[".compaction/experiment-compaction.json"].Metadata["cleanup_pending"]);
         Assert.Equal(2, (await CreateService(store).GetExperimentAsync("project", "experiment")).Results!.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CleanupDoesNotSwallowCancellationAfterRestoration(bool cancelCaller)
+    {
+        using var store = CreateStore();
+        using var cancellation = new CancellationTokenSource();
+        store.BeforeRequest = request =>
+        {
+            if (request.Name.Contains("-optimizing-", StringComparison.Ordinal) && request.Method == "DELETE")
+            {
+                if (cancelCaller) cancellation.Cancel();
+                throw new OperationCanceledException("interrupted cleanup", cancellation.Token);
+            }
+            return Task.CompletedTask;
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            CreateService(store).OptimizeExperimentAsync("project", "experiment", cancellation.Token));
+
+        Assert.Equal(Original, store.Text("experiment.jsonl"));
+        Assert.Null(store.Blobs["experiment.jsonl"].Lease);
+        Assert.Contains(store.Blobs.Keys, name => name.Contains("-optimizing-", StringComparison.Ordinal));
+        store.BeforeRequest = null;
+        await CreateService(store).RecoverCompactionsAsync();
+        Assert.DoesNotContain(store.Blobs.Keys, name => name.Contains("-optimizing-", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -628,6 +987,9 @@ public class BlobCompactionTests
 
     private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    private static void ExpireControlLease(InMemoryBlobStorage store) =>
+        store.ExpireLease(".experiment-catalog-compaction", "$root");
+
     private static InMemoryBlobStorage CreateStore()
     {
         var store = new InMemoryBlobStorage();
@@ -635,7 +997,8 @@ public class BlobCompactionTests
         return store;
     }
 
-    private static AzureBlobStorageService CreateService(InMemoryBlobStorage store, Config? configuration = null)
+    private static AzureBlobStorageService CreateService(
+        InMemoryBlobStorage store, Config? configuration = null, ILogger<AzureBlobStorageService>? logger = null)
     {
         var options = new BlobClientOptions
         {
@@ -643,17 +1006,27 @@ public class BlobCompactionTests
             Retry = { MaxRetries = 0 },
         };
         var client = new BlobServiceClient(new Uri("http://127.0.0.1:10000/account"), options);
-        return CreateService(client, configuration);
+        return CreateService(client, configuration, logger);
     }
 
-    internal static AzureBlobStorageService CreateService(BlobServiceClient client, Config? configuration = null)
+    internal static AzureBlobStorageService CreateService(
+        BlobServiceClient client, Config? configuration = null, ILogger<AzureBlobStorageService>? logger = null)
     {
         var config = new TestConfigFactory(configuration ?? new Config { AZURE_STORAGE_CACHE_FOLDER = "" });
         var service = new AzureBlobStorageService(config, new DefaultAzureCredential(), new ConcurrencyService(config),
-            NullLogger<AzureBlobStorageService>.Instance);
+            logger ?? NullLogger<AzureBlobStorageService>.Instance);
         typeof(AzureBlobStorageService).GetField("blobServiceClient", BindingFlags.Instance | BindingFlags.NonPublic)!
             .SetValue(service, client);
         return service;
+    }
+
+    private sealed class RecordingLogger : ILogger<AzureBlobStorageService>
+    {
+        public List<(string Message, Exception? Exception)> Entries { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Entries.Add((formatter(state, exception), exception));
     }
 
     private sealed class TestConfigFactory(Config config) : IConfigFactory<IConfig>

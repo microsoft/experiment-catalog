@@ -73,7 +73,7 @@
       resultMetric.normalized !== undefined &&
       baselineMetric.normalized !== undefined
       ? (resultMetric.normalized - baselineMetric.normalized) /
-          baselineMetric.normalized
+          Math.abs(baselineMetric.normalized)
       : undefined;
   });
 

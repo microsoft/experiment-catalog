@@ -1,5 +1,6 @@
 // EX. At least 60% of results are improved by 2% or more (metrics: x, y, z).
 
+using System;
 using System.Collections.Generic;
 
 namespace Catalog;
@@ -38,7 +39,7 @@ public class PercentImprovement
                 && definition.TryNormalize(baselineMetric.Value, out var baselineNormalized)
                 && baselineNormalized != 0)
             {
-                var improvement = (evaluatingNormalized - baselineNormalized) / baselineNormalized;
+                var improvement = (evaluatingNormalized - baselineNormalized) / Math.Abs(baselineNormalized);
                 if (improvement >= this.requiredImprovement)
                 {
                     pass++;

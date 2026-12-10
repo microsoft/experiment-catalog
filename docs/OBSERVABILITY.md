@@ -100,6 +100,8 @@ The compaction protocol emits structured `event_name`, `run_id`, `trace_id`,
   source lease release.
 - `compaction.success`: ordinary reads/writes may resume.
 - `compaction.failure`: source protection/recovery state is intentionally retained.
+- `compaction.orphan_recovered`: a completed source's leftover lease was taken
+  over and released without rewriting data.
 
 `run_id` identifies a compaction attempt and remains stable through recovery;
 `trace_id` identifies the current request or background recovery trace. Lease IDs
@@ -108,11 +110,25 @@ background work without an incoming request.
 
 `compaction.owner_lost`, `compaction.owner_release_pending`, and
 `compaction.cleanup_pending` include the run/trace fields when available.
+Ownership events refer to the account-wide lease and may have no experiment
+or run fields. `compaction.owner_busy` is an expected debug event when another
+instance or manual request holds global control.
 `compaction.recovery_waiting`, `compaction.recovery_failed`, and
 `compaction.recovery_scan_failed` identify maintenance discovery/ownership issues.
+`compaction.orphan_cleanup_failed` identifies a skipped copy and includes the
+exception, `project`, `experiment`, `blob`, `run_id`, and `trace_id`.
+`compaction.recovery_project_failed` and `compaction.optimization_project_failed`
+include the exception, `project`, `run_id`, and `trace_id` when a project cannot
+be processed but other projects can continue. `compaction.optimization_failed`
+also includes `experiment` for a skipped optimization candidate, including setup
+and eligibility failures. Scan-level run IDs identify the current recovery,
+orphan-cleanup, or scheduled-optimization pass rather than a durable journal.
+Cancellation and global ownership-check failures propagate instead of being
+logged as skippable item failures.
 An owner may need up to 60 seconds to expire before another instance can recover.
 Alert on repeated recovery failures or a non-complete control record persisting
-across multiple recovery scans. Cleanup-pending warnings alone do not mean the
+across multiple recovery scans, or a source remaining leased across scans even
+when its journal says `complete`. Cleanup-pending warnings alone do not mean the
 experiment is blocked: the source is complete and writes are allowed.
 
 ## Current Structured Logs
