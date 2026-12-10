@@ -1,8 +1,13 @@
 # Expected Z3 result per check: PASS (property proved) or COUNTEREXAMPLE.
-# normalize_signed_divisor models the pre-fix formula on purpose and must keep
-# finding the #189 counterexample; it shows the model detects the bug.
+# *_signed_divisor and ci_prefix_* model the code before its fix on purpose and
+# must keep finding the original counterexample; they show the model detects
+# the bug.
 #
-# check                    expected         issue
-normalize_in_range         PASS
-normalize_out_of_range     PASS             #189 (fixed by #200)
-normalize_signed_divisor   COUNTEREXAMPLE   #189 (pre-fix formula)
+# check                        expected         issue
+normalize_in_range             PASS
+normalize_out_of_range         PASS             #189 (fixed by #200)
+normalize_signed_divisor       COUNTEREXAMPLE   #189 (pre-fix formula)
+ci_indices                     PASS             #190 (fixed by #201)
+ci_indices_exact_percentile    PASS             #190 (fixed by #201)
+ci_prefix_config_bounds        COUNTEREXAMPLE   #190 (pre-fix formula)
+ci_prefix_float_symmetry       COUNTEREXAMPLE   #190 (pre-fix formula)
