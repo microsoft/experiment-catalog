@@ -20,7 +20,7 @@ To configure the solution, you must provide the following environment variables.
 
 - **AZURE_STORAGE_ACCOUNT_CONNSTRING** [CONDITIONAL]: The connection string for the Azure Storage account. Either this or **AZURE_STORAGE_ACCOUNT_NAME** must be set.
 
-- **CONCURRENCY** [DEFAULT: 4]: The number of concurrent threads that can be used for processing requests (such as loading experiments).
+- **CONCURRENCY** [DEFAULT: 4]: The maximum number of concurrent item loads per experiment-listing or tag-loading call. Each call has its own limit; this is not a service-wide cap on blob requests.
 
 - **REQUIRED_BLOCK_SIZE_IN_KB_FOR_OPTIMIZE** [DEFAULT: 1024]: In order to improve performance, the catalog will compact smaller blocks in an experiment file into larger blocks. If the average of the block size is smaller than this threshold in KB, then the catalog will optimize the file. In other words, by default if the average block size is less than 1MB, then the catalog will optimize the file.
 
@@ -30,13 +30,13 @@ To configure the solution, you must provide the following environment variables.
 
 - **AZURE_STORAGE_OPTIMIZE_EVERY_X_MINUTES** [DEFAULT: 0]: The number of minutes that must pass since the last optimization attempt before the catalog will attempt to optimize anything again. Set to 0 to disable automatic optimization. Each file is checked against **REQUIRED_BLOCK_SIZE_IN_KB_FOR_OPTIMIZE** and **MINUTES_TO_BE_IDLE** to determine if it is eligible.
 
-- **CALC_PVALUES_USING_X_SAMPLES** [DEFAULT: 10000]: The number of samples to use when calculating p-values via bootstrap sampling.
+- **CALC_PVALUES_USING_X_SAMPLES** [DEFAULT: 10000]: The number of samples to use for permutation-test p-values and bootstrap confidence intervals. Must be at least 1.
 
 - **CALC_PVALUES_EVERY_X_MINUTES** [DEFAULT: 0]: The frequency in minutes to automatically calculate p-values. Set to 0 to disable.
 
 - **MIN_ITERATIONS_TO_CALC_PVALUES** [DEFAULT: 5]: The minimum number of iterations required before p-values can be calculated.
 
-- **CONFIDENCE_LEVEL** [DEFAULT: 0.95]: The confidence level to use for statistical calculations.
+- **CONFIDENCE_LEVEL** [DEFAULT: 0.95]: The confidence level to use for statistical calculations. Parsed as a double using the process's current culture, consistent with NetBricks (for example, `0.95` in `en-US` or `0,95` in `de-DE`). Must be finite, greater than 0, and less than 1. Use up to two decimal places; exact preservation of additional precision at percentile cutoffs is not guaranteed.
 
 - **PRECISION_FOR_CALC_VALUES** [DEFAULT: 4]: The number of decimal places to use for calculated values.
 
@@ -405,6 +405,14 @@ You can filter the comparison by tags:
 ```bash
 curl -i "http://localhost:6010/api/projects/project-example/experiments/experiment-000/compare?include-tags=tag1,tag2&exclude-tags=tag3"
 ```
+
+For results containing metrics, exclude-only tag filters remove only results
+whose reference belongs to an excluded tag. Results without a reference remain
+in the aggregate, even when excluded tags have no references. When include tags
+are selected, results containing metrics without a reference are removed because
+they cannot match an included tag. Set-level annotation-only results retain
+their existing tag-filter bypass. An explicit reference boundary still removes
+all results without a reference before tag filtering.
 
 To compare against a particular set without changing any baseline designation,
 pass all three `compare-project`, `compare-experiment`, and `compare-set`

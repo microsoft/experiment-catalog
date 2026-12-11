@@ -1,4 +1,5 @@
 interface Metric {
+    aggregate_function?: MetricDefinition["aggregate_function"];
     count?: number;
     unique_refs?: number;
     wins?: number;
