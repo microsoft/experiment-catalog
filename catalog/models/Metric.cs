@@ -1,10 +1,15 @@
 using System.Collections.Generic;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Converters;
 
 namespace Catalog;
 
 public class Metric
 {
+    [JsonProperty("aggregate_function", NullValueHandling = NullValueHandling.Ignore)]
+    [JsonConverter(typeof(StringEnumConverter))]
+    public AggregateFunctions? AggregateFunction { get; set; }
+
     [JsonProperty("count", NullValueHandling = NullValueHandling.Ignore)]
     public int? Count { get; set; }
 

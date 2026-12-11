@@ -27,20 +27,31 @@ results through the catalog API or Python client.
 - Convert to internal typed models (`catalog/models/`) before crossing module boundaries.
 - Keep boundary transformation logic centralized and testable.
 - Storage records use `StorageRecord` for serialization to Azure Blob storage.
-- `AppendBlobCompaction` owns the append-blob compaction/recovery protocol.
-  Normal result writes remain native concurrent appends. Compaction takes a
-  renewable 60-second lease on a durable `.compaction/<experiment>-compaction.json` control
-  blob and an infinite lease on the canonical append blob. The control record
-  stores recovery phases and candidate source lease IDs before lease changes.
+- `BlobCompactionOwnership` owns the account-wide renewable 60-second lease on
+  `$root/.experiment-catalog-compaction`. Manual compaction, scheduled batches,
+  and recovery scans all acquire it; different experiments do not compact in
+  parallel. Ownership loss cancels work; conditional storage operations still
+  guard delayed requests that cancellation cannot recall.
+  `AppendBlobCompaction` owns the append-blob compaction/recovery protocol.
+  Normal result writes remain native concurrent appends. Compaction takes an
+  infinite lease on the canonical append blob. The durable per-experiment
+  `.compaction/<experiment>-compaction.json` record is guarded by ETag conditions,
+  not another control lease. Saves verify global ownership before uploading.
+  It stores recovery phases and candidate source lease IDs before lease changes;
+  IDs are retained across completed runs because old acquisitions can arrive late.
   A recovery owner changes the source lease ID to fence the previous owner;
   it never breaks the source lease or opens a write window during restoration.
-  A unique recovery append blob is validated by byte length, SHA-256, ETag,
+  A unique recovery append blob under `.compaction/` is validated by byte length, SHA-256, ETag,
   and metadata before the canonical blob is reinitialized under its lease.
   The source is not deleted. The `restored` phase is durable before lease
   release, so recovery after an ambiguous release cannot replay old data over
   newly accepted results. Completed backup cleanup is retried independently.
-  Recovery discovery uses control blobs rather than loading experiment data
-  and runs even when scheduled optimization is disabled.
+  Recovery discovery uses journals and source properties rather than loading
+  experiment data and runs even when scheduled optimization is disabled.
+  Sources are checked even for completed journals, so a late acquisition cannot
+  leave a source permanently locked. Global-owner scans also delete reserved
+  recovery copies whose source exists and is unleased, conditioned on the copy's
+  ETag. Copies for leased/missing sources and unknown root-level files are kept.
 - Experiment reads reject active compaction and leased sources with retryable
   409 responses. Downloads are buffered with an ETag condition before returning
   data; disk cache entries are published by atomic rename only after a complete
@@ -88,6 +99,13 @@ results through the catalog API or Python client.
   building runtime custom aggregate groups. An explicit cross-project comparison
   target is the exception: target results are not filtered with the current
   project's tags, but are aggregated with its metric definitions.
+- Built-in aggregate-function inference is local to each result group and never
+  modifies metric definitions. `Experiment` owns the naming/value-shape rules.
+  `AggregateFunctionValidator` checks the filtered groups used by comparison and
+  meaningful-tag services before differences or win counts are calculated.
+  Conflicting functions for the same metric return HTTP 400 with the metric,
+  group names, and functions; comparison checks include per-ref groups.
+  Explicitly configured functions take precedence over inference.
 - The optional comparison target is a validated project/experiment/set triple
   in read-only API requests and the UI's encoded URL configuration. It does not
   modify stored baseline designations or statistics; overridden comparisons do
@@ -104,7 +122,12 @@ results through the catalog API or Python client.
   The UI removes mismatched, malformed, or legacy unscoped ref filters on URL
   load and navigation, without resetting other display options or tag filters.
 - Aggregate comparison metric DTOs can include response-only metadata fields
-  such as `unique_refs`, `wins`, and `ties`.
+  such as `aggregate_function`, `unique_refs`, `wins`, and `ties`.
+  Built-in reduced metrics expose their resolved `aggregate_function` on set,
+  per-ref, and iteration responses without modifying stored definitions or raw
+  metrics. The renderer uses it when no explicit function is configured.
+  Statistics eligibility uses the resolved per-ref functions on both sides,
+  requiring a consistent Average or AverageByRef function and honoring `no-p`.
 - Paired comparison charts consume `compare-by-ref` aggregates rather than
   re-aggregating raw iterations in the browser. The UI joins finite metric
   values by ref, computes equally weighted paired changes and deterministic

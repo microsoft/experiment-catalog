@@ -754,14 +754,49 @@ do not coordinate with each other and do not finalize or batch their results.
 An acknowledged append is either included before lease acquisition or happens
 after verified restoration; storage rejects intervening unleased writes.
 
-The catalog validates a uniquely named recovery copy, then rewrites the canonical
+One renewable 60-second lease at `$root/.experiment-catalog-compaction` elects
+the maintenance owner for the entire storage account. Manual optimization,
+scheduled optimization, and recovery all use this lease; compaction is serialized
+across projects and experiments. Busy manual requests receive retryable 409.
+Normal producers never acquire global control. The storage identity needs
+permission to create the `$root` container and its control blob.
+
+The catalog validates a uniquely named recovery copy under `.compaction/`, then rewrites the canonical
 append blob **without deleting it or releasing its infinite lease**. It records
 durable phases in `.compaction/<experiment>-compaction.json`. The reserved prefix
-keeps control records separate from tags and other project data. Interrupted rewrites remain
+keeps recovery artifacts separate from tags and other project data. These
+per-experiment records are ETag-conditioned journals, not individually leased
+control blobs. Candidate source lease IDs are retained across compactions so
+late requests remain recoverable. Interrupted rewrites remain
 protected until recovery completes. Existing maintenance scans recover operations
 at startup and every minute, even when automatic optimization and cache cleanup
-are disabled. A terminated owner's control lease may take up to 60 seconds to
-expire. Manual optimization also resumes an interrupted operation.
+are disabled. Scans inspect sources even when their journal says `complete`,
+take over leftover source leases without an unlocked write window, and never
+replay backups for `restored` or `complete` sources. A terminated owner's global
+control lease may take up to 60 seconds to expire. Manual optimization also
+resumes an interrupted operation.
+
+While holding global control, maintenance also deletes unused recovery copies
+under `.compaction/` when their source exists and is unleased. Deletion uses the
+copy's ETag; leased or missing sources keep their copies. Repeated scans catch
+copies created by delayed requests after an earlier cleanup. No permanent
+recovery placeholder is kept. Old root-level copies still referenced by a journal
+are recovered/cleaned normally; unreferenced root-level files are preserved for
+operator inspection rather than guessed to be temporary data.
+
+Recovery and scheduled optimization shuffle projects and their candidates on
+each run so interrupted scans do not always favor the same items. Copy-specific
+storage failures are logged and skipped; project discovery failures within a
+scan are isolated to that project. Scheduled optimization also logs and skips
+individual experiment failures. Cancellation or an inability to confirm global
+ownership stops the run instead of being treated as an item failure.
+
+The source lease, not a lingering journal reference, determines whether an
+orphan recovery copy still needs protection. Incomplete restoration retains
+the source lease; release follows verification of the restored source. After
+release, a leftover copy is disposable even when its ETag no longer matches the
+journal. The orphan sweep conditions deletion on the ETag it listed, protecting
+against replacement between listing and deletion.
 
 Do not delete control/recovery blobs, break a source lease, or run the old
 delete/recreate optimizer to clear contention. These actions can discard the only
@@ -770,7 +805,8 @@ copy remains protected and produces a recovery failure rather than a guessed
 restore. Completed-copy cleanup failures do not block writes and are retried.
 
 **Deployment:** disable scheduled optimization and stop/drain any manual or
-background optimization on **all old instances** before deploying this protocol.
+background optimization on **all old instances** before deploying this protocol,
+including instances using the previous per-experiment control leases.
 Roll out all instances before re-enabling optimization. Old result writers cannot
 bypass a source lease, but old optimizers do not understand the recovery protocol.
 Audit for legacy `<experiment>-optimizing.jsonl` files before re-enabling it.
@@ -792,7 +828,7 @@ FullyQualifiedName~BlobCompactionTests` runs the deterministic in-memory storage
 boundary tests with no external service.
 
 The opt-in integration tests exercise actual Azure-compatible lease semantics,
-cross-client recovery, and 30,000 concurrent result writes against an isolated
+cross-project global exclusion, cross-client recovery, and 30,000 concurrent result writes against an isolated
 Azurite instance. Start Azurite with the **public, test-only** account below
 (install Azurite locally if it is not already available):
 
@@ -810,7 +846,9 @@ CATALOG_TEST_BLOB_ENDPOINT=http://127.0.0.1:10047 \
   --logger "console;verbosity=detailed"
 ```
 
-Tests create uniquely named containers and delete them afterward. They report
+Tests create uniquely named project containers and delete them afterward. The
+small account-wide ownership blob remains in `$root` with its lease released.
+They report
 before/after block counts and read timings; emulator timings are not production
 latency guarantees. Without the endpoint variable, integration tests are reported
 as skipped; the deterministic regressions still run in the normal test suite.

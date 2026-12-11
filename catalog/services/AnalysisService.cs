@@ -31,6 +31,7 @@ public class AnalysisService(
         var metricDefinitions = (await storageService.GetMetricsAsync(
             request.Project,
             cancellationToken)).ToDictionary(definition => definition.Name);
+        var aggregateFunctions = new AggregateFunctionValidator(metricDefinitions, request.Metric);
         experiment.MetricDefinitions = metricDefinitions;
 
         var target = request.CompareTo == MeaningfulTagsComparisonMode.Baseline
@@ -62,6 +63,9 @@ public class AnalysisService(
                 derivedGroups,
                 averageResult,
                 results.Where(result => result.Set == request.Set));
+            aggregateFunctions.Add(
+                $"average {request.Project}/{experiment.Name}/{request.Set}",
+                results.Where(result => result.Set == request.Set));
         }
 
         var aggregations = new List<TagAggregation>();
@@ -72,6 +76,9 @@ public class AnalysisService(
             AddDerivedGroup(
                 derivedGroups,
                 experimentResult,
+                experimentResults.Where(result => result.Set == request.Set));
+            aggregateFunctions.Add(
+                $"tag '{tag.Name}' {request.Project}/{experiment.Name}/{request.Set}",
                 experimentResults.Where(result => result.Set == request.Set));
 
             Result? baselineResult = null;
@@ -86,10 +93,14 @@ public class AnalysisService(
                     derivedGroups,
                     baselineResult,
                     baselineResults.Where(result => result.Set == baselineSet));
+                aggregateFunctions.Add(
+                    $"tag '{tag.Name}' baseline {target?.Project ?? request.Project}/{baseline.Name}/{baselineSet}",
+                    baselineResults.Where(result => result.Set == baselineSet));
             }
             aggregations.Add(new TagAggregation(tag, experimentResult, baselineResult));
         }
 
+        aggregateFunctions.Validate();
         await derivedMetricService.ApplyAsync(
             derivedGroups,
             metricDefinitions,
