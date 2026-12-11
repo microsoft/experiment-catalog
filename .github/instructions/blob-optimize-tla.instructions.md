@@ -6,7 +6,9 @@ applyTo: "catalog/services/AppendBlobCompaction.cs,catalog/services/AzureBlobSto
 
 `formal/tla/blob-optimize/BlobOptimize.tla` is a TLA+ model of experiment blob
 compaction (`AppendBlobCompaction`) racing with result writers, readers, the
-recovery scan, and other compactors. `make formal` checks it in CI.
+recovery scan, and other compactors. `make ci` checks it through `make formal`.
+When you change this code, follow the `blob-compaction-tla` skill
+(`.agents/skills/blob-compaction-tla/SKILL.md`) to bring the model back in line.
 
 Code review must flag a pull request that changes any of these without a matching
 update to `BlobOptimize.tla`, `expected.txt`, or an explanation in the PR description:

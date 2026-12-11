@@ -102,7 +102,8 @@ storage leak only: no data loss and no availability impact.
 
 ## CI
 
-The `Harness CI` workflow runs `make formal`, which calls `./run.sh --check`. It fails when:
+`make ci` (and the `Harness CI` workflow) runs `make formal`, which calls `./run.sh --check`.
+It fails when:
 
 1. **A model's result differs from `expected.txt`.** Bug models are expected to
    fail until their issue is fixed. If your change fixes one, update its entry to `PASS` in the same PR.
@@ -111,6 +112,9 @@ The `Harness CI` workflow runs `make formal`, which calls `./run.sh --check`. It
    `MODELLED` table (whitespace-insensitive) and compares them with `code.fingerprint`.
 
 ### When CI fails
+
+The agent skill [`blob-compaction-tla`](../../../.agents/skills/blob-compaction-tla/SKILL.md)
+has the full procedure, the coverage record, and the sync commit. In short:
 
 - Result mismatch: run `./run.sh <model> | python3 pretty_trace.py` to see the trace.
   Fix the code, or update `BlobOptimize.tla` and `expected.txt` if the protocol
