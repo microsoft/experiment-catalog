@@ -12,6 +12,73 @@ namespace Catalog.Tests;
 public class AnalysisServiceTests
 {
     [Fact]
+    public async Task GetMeaningfulTagsAsync_IgnoresConflictsInUnrelatedMetrics()
+    {
+        var low = CreateResult("q1", 2m);
+        var high = CreateResult("q2", 4m);
+        low.Metrics!["accuracy"] = new Metric { Value = 0.8m };
+        high.Metrics!["accuracy"] = new Metric { Classification = "t+" };
+        var experiment = new Experiment
+        {
+            Name = "experiment",
+            Hypothesis = "test",
+            Results = [low, high],
+        };
+        var service = new AnalysisService(
+            new TestStorageService(experiment, [new Tag { Name = "focus", Refs = ["q1"] }]),
+            new RowCountDerivedMetricService());
+
+        var response = await service.GetMeaningfulTagsAsync(new MeaningfulTagsRequest
+        {
+            Project = "project",
+            Experiment = "experiment",
+            Set = "candidate",
+            Metric = "score",
+            CompareTo = MeaningfulTagsComparisonMode.Average,
+        });
+
+        Assert.Equal(-1m, Assert.Single(response.Tags!).Diff);
+    }
+
+    [Theory]
+    [InlineData(MeaningfulTagsComparisonMode.Average)]
+    [InlineData(MeaningfulTagsComparisonMode.Baseline)]
+    public async Task GetMeaningfulTagsAsync_RejectsConflictingAggregateFunctions(
+        MeaningfulTagsComparisonMode compareTo)
+    {
+        var experiment = new Experiment
+        {
+            Name = "experiment",
+            Hypothesis = "test",
+            Baseline = "baseline",
+            Results =
+            [
+                new Result { Set = "candidate", Ref = "q1", Metrics = new() { ["accuracy"] = new() { Value = 0.8m } } },
+                new Result { Set = "candidate", Ref = "q2", Metrics = new() { ["accuracy"] = new() { Classification = "t+" } } },
+                new Result { Set = "baseline", Ref = "q1", Metrics = new() { ["accuracy"] = new() { Classification = "t+" } } },
+            ],
+        };
+        var service = new AnalysisService(
+            new TestStorageService(experiment, [new Tag { Name = "focus", Refs = ["q1"] }]),
+            new RowCountDerivedMetricService());
+
+        var exception = await Assert.ThrowsAsync<HttpException>(() => service.GetMeaningfulTagsAsync(
+            new MeaningfulTagsRequest
+            {
+                Project = "project",
+                Experiment = "experiment",
+                Set = "candidate",
+                Metric = "accuracy",
+                CompareTo = compareTo,
+            }));
+
+        Assert.Contains("accuracy", exception.Message);
+        Assert.Contains("Average", exception.Message);
+        Assert.Contains("Accuracy", exception.Message);
+        Assert.Contains("focus", exception.Message);
+    }
+
+    [Fact]
     public async Task GetMeaningfulTagsAsync_AppliesDerivedMetricBeforeComparingTags()
     {
         var experiment = new Experiment

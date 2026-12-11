@@ -1,6 +1,45 @@
 import { test, expect } from '../fixtures';
 import * as data from '../mocks/data';
 
+for (const aggregateFunction of ['Cost', 'Count']) {
+  for (const definitionFunction of [undefined, 'Default', 'Average']) {
+    test(`resolved ${aggregateFunction} rendering with ${definitionFunction ?? 'missing'} definition`, async ({ mockedPage: page }) => {
+      const metric = aggregateFunction === 'Cost' ? 'cost' : 'request_count';
+      const baseline = {
+        ...data.baselineResult,
+        metrics: { [metric]: { value: 1, aggregate_function: aggregateFunction } },
+      };
+      const candidate = {
+        ...data.setAResult,
+        metrics: { [metric]: { value: 12.5, aggregate_function: aggregateFunction } },
+      };
+      const comparison = {
+        ...data.comparison,
+        metric_definitions: definitionFunction
+          ? { [metric]: { name: metric, aggregate_function: definitionFunction, tags: [] } }
+          : {},
+        project_baseline: { ...data.comparison.project_baseline, result: baseline },
+        experiment_baseline: { ...data.comparison.experiment_baseline, result: baseline },
+        sets: [{ ...data.comparison.sets[0], result: candidate }],
+      };
+      await page.route(/\/compare(?:\?|$)/, (route) => route.fulfill({ json: comparison }));
+
+      await page.goto('/?project=alpha-project&experiment=exp-001');
+
+      const row = page.locator('tr').filter({ has: page.locator('td.label', { hasText: metric }) });
+      const value = row.locator('.value').last();
+      if (definitionFunction === 'Average') {
+        await expect(value).toHaveText('12.500');
+        await expect(row.locator('.diff').last()).toBeVisible();
+      } else {
+        await expect(value).toHaveText(aggregateFunction === 'Cost' ? '$12.50' : '13');
+        await expect(row.locator('.diff')).toHaveCount(0);
+        await expect(row.locator('svg')).toHaveCount(0);
+      }
+    });
+  }
+}
+
 /**
  * Visual snapshot tests for ComparisonTableMetric rendering.
  *
@@ -111,6 +150,59 @@ test.describe('Metric cell visual snapshots — edge cases', () => {
       maxDiffPixelRatio: 0.01,
     });
   });
+});
+
+test.describe('Metric cell percent-change direction', () => {
+  const cases = [
+    { name: 'negative baseline regression', baseline: -1, result: -2, percent: '-100%', color: 'red' },
+    { name: 'negative baseline improvement', baseline: -0.5, result: -0.25, percent: '+50%', color: 'green' },
+    { name: 'improvement crossing zero', baseline: -0.5, result: 0.25, percent: '+150%', color: 'green' },
+    { name: 'positive baseline improvement', baseline: 0.5, result: 0.75, percent: '+50%', color: 'green' },
+    { name: 'positive baseline regression', baseline: 0.5, result: 0.25, percent: '-50%', color: 'red' },
+    { name: 'lower-is-better negative baseline improvement', baseline: -1, result: -2, percent: '-100%', color: 'green', lowerIsBetter: true },
+    { name: 'lower-is-better negative baseline regression', baseline: -0.5, result: -0.25, percent: '+50%', color: 'red', lowerIsBetter: true },
+  ];
+
+  for (const scenario of cases) {
+    test(scenario.name, async ({ mockedPage: page }) => {
+      const comparison = {
+        ...data.comparison,
+        metric_definitions: {
+          ...data.metricDefinitions,
+          accuracy: {
+            ...data.metricDefinitions.accuracy,
+            tags: scenario.lowerIsBetter ? ['lower-is-better'] : [],
+          },
+        },
+        experiment_baseline: {
+          ...data.comparison.experiment_baseline,
+          result: {
+            ...data.baselineResult,
+            metrics: { accuracy: makeMetric(scenario.baseline) },
+          },
+        },
+        sets: [{
+          ...data.comparison.sets[0],
+          result: {
+            ...data.setAResult,
+            metrics: { accuracy: makeMetric(scenario.result) },
+          },
+        }],
+      };
+      await page.route('**/api/projects/*/experiments/*/compare{,?**}', (route) =>
+        route.fulfill({ json: comparison }),
+      );
+
+      await page.goto('/?project=alpha-project&experiment=exp-001');
+
+      const row = page.locator('tr').filter({
+        has: page.locator('td.label', { hasText: /^accuracy$/ }),
+      });
+      await expect(
+        row.locator(`span.difp-${scenario.color}`, { hasText: scenario.percent }),
+      ).toBeVisible();
+    });
+  }
 });
 
 // ── Helper data ──────────────────────────────────────────────────────────

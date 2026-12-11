@@ -29,25 +29,31 @@ internal sealed class InMemoryBlobStorage : HttpMessageHandler
     internal sealed record Request(string Method, string Name, string? Component,
         Dictionary<string, string> Headers, byte[] Body)
     {
+        public string Container { get; init; } = "";
         public bool IsReset => Method == "PUT" && Component is null;
     }
 
     private readonly object gate = new();
-    public Dictionary<string, Blob> Blobs { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, Dictionary<string, Blob>> Containers { get; } = new(StringComparer.Ordinal)
+    {
+        ["project"] = new(StringComparer.Ordinal),
+    };
+    public Dictionary<string, Blob> Blobs => Containers["project"];
     public List<Request> Requests { get; } = [];
     public Func<Request, Task>? BeforeRequest { get; set; }
     public Func<Request, Task>? AfterRequest { get; set; }
 
-    public void Seed(string name, string content, int blocks = 2)
+    public void Seed(string name, string content, int blocks = 2, string container = "project")
     {
-        Blobs[name] = new Blob { Content = Encoding.UTF8.GetBytes(content), Blocks = blocks, Version = 1 };
+        Containers.TryAdd(container, new(StringComparer.Ordinal));
+        Containers[container][name] = new Blob { Content = Encoding.UTF8.GetBytes(content), Blocks = blocks, Version = 1 };
     }
 
     public string Text(string name) => Encoding.UTF8.GetString(Blobs[name].Content);
 
-    public void ExpireLease(string name)
+    public void ExpireLease(string name, string container = "project")
     {
-        lock (gate) Blobs[name].Lease = null;
+        lock (gate) Containers[container][name].Lease = null;
     }
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage message, CancellationToken cancellationToken)
@@ -62,9 +68,13 @@ internal sealed class InMemoryBlobStorage : HttpMessageHandler
         {
             foreach (var header in message.Content.Headers) headers[header.Key] = string.Join(",", header.Value);
         }
-        var name = Uri.UnescapeDataString(uri.AbsolutePath).Split('/', 4).ElementAtOrDefault(3) ?? "";
+        var path = Uri.UnescapeDataString(uri.AbsolutePath).Split('/', 4);
+        var name = path.ElementAtOrDefault(3) ?? "";
         var request = new Request(message.Method.Method, name, query.GetValueOrDefault("comp"), headers,
-            message.Content is null ? [] : await message.Content.ReadAsByteArrayAsync(cancellationToken));
+            message.Content is null ? [] : await message.Content.ReadAsByteArrayAsync(cancellationToken))
+        {
+            Container = path.ElementAtOrDefault(2) ?? "",
+        };
         if (BeforeRequest is not null) await BeforeRequest(request);
         HttpResponseMessage response;
         lock (gate)
@@ -83,30 +93,37 @@ internal sealed class InMemoryBlobStorage : HttpMessageHandler
     {
         if (request.Name.Length == 0)
         {
+            if (request.Method == "PUT" && query.GetValueOrDefault("restype") == "container")
+            {
+                Containers.TryAdd(request.Container, new(StringComparer.Ordinal));
+                return new HttpResponseMessage(HttpStatusCode.Created);
+            }
             if (request.Component == "list")
             {
                 if (!query.ContainsKey("restype"))
                     return Xml(new XElement("EnumerationResults",
                         new XAttribute("ServiceEndpoint", "http://127.0.0.1:10000/account"),
-                        new XElement("Containers", new XElement("Container",
-                            new XElement("Name", "project"),
+                        new XElement("Containers", Containers.Keys.Select(container => new XElement("Container",
+                            new XElement("Name", container),
                             new XElement("Properties",
                                 new XElement("Last-Modified", DateTimeOffset.UtcNow.ToString("R")),
                                 new XElement("Etag", "\"1\"")),
-                            new XElement("Metadata", new XElement("exp_catalog_type", "project")))),
+                            container == "$root" ? null :
+                                new XElement("Metadata", new XElement("exp_catalog_type", "project"))))),
                         new XElement("NextMarker")));
-                var blobs = Blobs.Where(pair => !query.TryGetValue("prefix", out var prefix) ||
+                var blobs = Containers[request.Container].Where(pair => !query.TryGetValue("prefix", out var prefix) ||
                     pair.Key.StartsWith(prefix, StringComparison.Ordinal));
                 return Xml(new XElement("EnumerationResults",
                     new XAttribute("ServiceEndpoint", "http://storage/account"),
-                    new XAttribute("ContainerName", "project"),
+                    new XAttribute("ContainerName", request.Container),
                     new XElement("Blobs", blobs.Select(pair => new XElement("Blob",
                         new XElement("Name", pair.Key),
                         new XElement("Properties",
                             new XElement("Last-Modified", DateTimeOffset.UtcNow.ToString("R")),
                             new XElement("Etag", pair.Value.ETag),
                             new XElement("Content-Length", pair.Value.Content.Length),
-                            new XElement("BlobType", pair.Value.Type)),
+                            new XElement("BlobType", pair.Value.Type),
+                            new XElement("LeaseStatus", pair.Value.Lease is null ? "unlocked" : "locked")),
                         new XElement("Metadata", pair.Value.Metadata.Select(metadata =>
                             new XElement(metadata.Key, metadata.Value)))))),
                     new XElement("NextMarker")));
@@ -114,7 +131,8 @@ internal sealed class InMemoryBlobStorage : HttpMessageHandler
             return new HttpResponseMessage(HttpStatusCode.OK);
         }
 
-        Blobs.TryGetValue(request.Name, out var blob);
+        var containerBlobs = Containers[request.Container];
+        containerBlobs.TryGetValue(request.Name, out var blob);
         if (blob is null && request.Method is "GET" or "HEAD" or "DELETE") return Error(404, "BlobNotFound");
         var ifMatch = request.Headers.GetValueOrDefault("If-Match");
         if (ifMatch is not null && (blob is null || (ifMatch != "*" && ifMatch != blob.ETag)))
@@ -171,14 +189,14 @@ internal sealed class InMemoryBlobStorage : HttpMessageHandler
                 ContentType = request.Headers.GetValueOrDefault("x-ms-blob-content-type") ?? "application/octet-stream",
                 Metadata = ReadMetadata(request),
             };
-            Blobs[request.Name] = blob;
+            containerBlobs[request.Name] = blob;
             return Properties(blob, 201);
         }
 
         if (blob is null) return Error(404, "BlobNotFound");
         if (request.Method == "DELETE")
         {
-            Blobs.Remove(request.Name);
+            containerBlobs.Remove(request.Name);
             return new HttpResponseMessage(HttpStatusCode.Accepted);
         }
         if (request.Method == "HEAD") return Properties(blob);
