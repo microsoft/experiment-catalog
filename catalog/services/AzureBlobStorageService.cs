@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -21,15 +22,17 @@ namespace Catalog;
 public class AzureBlobStorageService(
     IConfigFactory<IConfig> configFactory,
     DefaultAzureCredential defaultAzureCredential,
-    ConcurrencyService concurrencyService,
-    ILogger<AzureBlobStorageService> logger) : IStorageService
+    ILogger<AzureBlobStorageService> logger) : IStorageService, IDisposable
 {
     private BlobServiceClient? blobServiceClient;
+    private readonly SemaphoreSlim connectLock = new(1, 1);
     // Container metadata rejects IfMatch, so serialize read/modify/write within this instance.
     private readonly SemaphoreSlim projectMetadataLock = new(1, 1);
 
     private async Task<BlobServiceClient> GetBlobServiceClientAsync(CancellationToken cancellationToken = default)
     {
+        if (this.blobServiceClient is not null) return this.blobServiceClient;
+
         // get configuration
         var config = await configFactory.GetAsync(cancellationToken);
 
@@ -57,10 +60,9 @@ public class AzureBlobStorageService(
 
     private async Task<BlobServiceClient> ConnectAsync(CancellationToken cancellationToken = default)
     {
-        var connectLock = await concurrencyService.GetConnectLock(cancellationToken);
+        await connectLock.WaitAsync(cancellationToken);
         try
         {
-            await connectLock.WaitAsync(cancellationToken);
             var client = await GetBlobServiceClientAsync(cancellationToken);
             return client;
         }
@@ -72,29 +74,22 @@ public class AzureBlobStorageService(
 
     private async Task<BlobContainerClient> ConnectAsync(string projectName, CancellationToken cancellationToken = default)
     {
-        var connectLock = await concurrencyService.GetConnectLock(cancellationToken);
-        try
+        var client = await ConnectAsync(cancellationToken);
+        var containerClient = client.GetBlobContainerClient(projectName);
+
+        if (!await containerClient.ExistsAsync(cancellationToken))
         {
-            await connectLock.WaitAsync(cancellationToken);
-
-            // create the service client
-            this.blobServiceClient = await GetBlobServiceClientAsync(cancellationToken);
-
-            // create the container client
-            var containerClient = this.blobServiceClient.GetBlobContainerClient(projectName);
-
-            // ensure the container exists
-            if (!await containerClient.ExistsAsync(cancellationToken))
-            {
-                throw new HttpException(404, "project not found.");
-            }
-
-            return containerClient;
+            throw new HttpException(404, "project not found.");
         }
-        finally
-        {
-            connectLock.Release();
-        }
+
+        return containerClient;
+    }
+
+    public void Dispose()
+    {
+        connectLock.Dispose();
+        projectMetadataLock.Dispose();
+        GC.SuppressFinalize(this);
     }
 
     /// <summary>
@@ -208,7 +203,7 @@ public class AzureBlobStorageService(
             BlobContainerTraits.Metadata,
             cancellationToken: cancellationToken))
         {
-            if (blobContainerItem.Properties.Metadata.TryGetValue("exp_catalog_type", out var type) && type == "project")
+            if (blobContainerItem.Properties.Metadata?.TryGetValue("exp_catalog_type", out var type) == true && type == "project")
             {
                 projects.Add(ProjectFromMetadata(blobContainerItem.Name, blobContainerItem.Properties.Metadata));
             }
@@ -340,7 +335,8 @@ public class AzureBlobStorageService(
     public async Task<IList<Tag>> GetTagsAsync(string projectName, IEnumerable<string> tags, CancellationToken cancellationToken = default)
     {
         var containerClient = await this.ConnectAsync(projectName, cancellationToken);
-        var concurrencyLock = await concurrencyService.GetConcurrencyLock(cancellationToken);
+        var config = await configFactory.GetAsync(cancellationToken);
+        using var concurrencyLock = new SemaphoreSlim(config.CONCURRENCY, config.CONCURRENCY);
 
         var tasks = tags.Select(async tag =>
         {
@@ -423,7 +419,8 @@ public class AzureBlobStorageService(
         }
 
         // load the experiments
-        var concurrencyLock = await concurrencyService.GetConcurrencyLock(cancellationToken);
+        var config = await configFactory.GetAsync(cancellationToken);
+        using var concurrencyLock = new SemaphoreSlim(config.CONCURRENCY, config.CONCURRENCY);
         var tasks = experimentNames.Select(async experimentName =>
         {
             await concurrencyLock.WaitAsync(cancellationToken);
@@ -910,7 +907,8 @@ public class AzureBlobStorageService(
             logger.LogDebug("attempting to optimize project {p}, experiment {e}...", projectName, experimentName);
 
             var containerClient = await this.ConnectAsync(projectName, cancellationToken);
-            await new AppendBlobCompaction(logger).RunAsync(containerClient, experimentName, recoveryOnly: false, cancellationToken);
+            await using var ownership = await BlobCompactionOwnership.AcquireAsync(await ConnectAsync(cancellationToken), logger, cancellationToken);
+            await new AppendBlobCompaction(logger, ownership).RunAsync(containerClient, experimentName, recoveryOnly: false, ownership.Token);
 
             logger.LogDebug("successfully optimized project {p}, experiment {e}.", projectName, experimentName);
         }
@@ -935,33 +933,64 @@ public class AzureBlobStorageService(
 
     public async Task RecoverCompactionsAsync(CancellationToken cancellationToken = default)
     {
+        await using var ownership = await BlobCompactionOwnership.AcquireAsync(await ConnectAsync(cancellationToken), logger, cancellationToken);
+        await RecoverCompactionsAsync(ownership);
+    }
+
+    private async Task RecoverCompactionsAsync(BlobCompactionOwnership ownership)
+    {
+        using var activity = new Activity("catalog.compaction.recovery").Start();
+        var runId = Guid.NewGuid().ToString("N");
+        var cancellationToken = ownership.Token;
+        var compaction = new AppendBlobCompaction(logger, ownership);
         var projects = await GetProjectsAsync(cancellationToken);
-        foreach (var project in projects)
+        foreach (var project in projects.Shuffle())
         {
-            var container = await ConnectAsync(project.Name, cancellationToken);
-            await foreach (var blob in container.GetBlobsAsync(BlobTraits.Metadata, BlobStates.None, null, cancellationToken))
+            cancellationToken.ThrowIfCancellationRequested();
+            try
             {
-                if (!blob.Name.StartsWith(AppendBlobCompaction.StatePrefix, StringComparison.Ordinal) ||
-                    !blob.Name.EndsWith(AppendBlobCompaction.StateSuffix, StringComparison.Ordinal) ||
-                    (blob.Metadata.TryGetValue("phase", out var phase) && phase == "complete" &&
-                     (!blob.Metadata.TryGetValue("cleanup_pending", out var cleanup) || cleanup != "true"))) continue;
-                var experiment = blob.Name[AppendBlobCompaction.StatePrefix.Length..^AppendBlobCompaction.StateSuffix.Length];
-                try
-                {
-                    await new AppendBlobCompaction(logger).RunAsync(container, experiment, recoveryOnly: true, cancellationToken);
-                }
-                catch (HttpException exception) when (exception.StatusCode == 409)
-                {
-                    logger.LogInformation("event_name=compaction.recovery_waiting project={project} experiment={experiment}",
-                        project.Name, experiment);
-                }
-                catch (Exception exception) when (exception is not OperationCanceledException)
-                {
-                    logger.LogError(exception, "event_name=compaction.recovery_failed project={project} experiment={experiment}",
-                        project.Name, experiment);
-                }
+                var container = await ConnectAsync(project.Name, cancellationToken);
+                await RecoverProjectCompactionsAsync(container, compaction, runId, cancellationToken);
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested && exception is not OperationCanceledException)
+            {
+                logger.LogError(exception,
+                    "event_name=compaction.recovery_project_failed run_id={run_id} trace_id={trace_id} project={project}",
+                    runId, Activity.Current?.TraceId.ToString(), project.Name);
             }
         }
+    }
+
+    private async Task RecoverProjectCompactionsAsync(
+        BlobContainerClient container, AppendBlobCompaction compaction, string runId, CancellationToken cancellationToken)
+    {
+        var experiments = new List<string>();
+        await foreach (var blob in container.GetBlobsAsync(
+            BlobTraits.None, BlobStates.None, AppendBlobCompaction.StatePrefix, cancellationToken))
+        {
+            if (blob.Name.EndsWith(AppendBlobCompaction.StateSuffix, StringComparison.Ordinal))
+                experiments.Add(blob.Name[AppendBlobCompaction.StatePrefix.Length..^AppendBlobCompaction.StateSuffix.Length]);
+        }
+        foreach (var experiment in experiments.Shuffle())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                await compaction.RunAsync(container, experiment, recoveryOnly: true, cancellationToken);
+            }
+            catch (HttpException exception) when (!cancellationToken.IsCancellationRequested && exception.StatusCode == 409)
+            {
+                logger.LogInformation("event_name=compaction.recovery_waiting project={project} experiment={experiment}",
+                    container.Name, experiment);
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested && exception is not OperationCanceledException)
+            {
+                logger.LogError(exception,
+                    "event_name=compaction.recovery_failed run_id={run_id} trace_id={trace_id} project={project} experiment={experiment}",
+                    runId, Activity.Current?.TraceId.ToString(), container.Name, experiment);
+            }
+        }
+        await compaction.CleanupOrphansAsync(container, cancellationToken);
     }
 
     private async Task<bool> ShouldBlobBeOptimizedAsync(Experiment experiment, CancellationToken cancellationToken)
@@ -985,31 +1014,45 @@ public class AzureBlobStorageService(
 
     public async Task OptimizeAsync(CancellationToken cancellationToken = default)
     {
+        using var activity = new Activity("catalog.compaction.optimization").Start();
+        var runId = Guid.NewGuid().ToString("N");
+        await using var ownership = await BlobCompactionOwnership.AcquireAsync(await ConnectAsync(cancellationToken), logger, cancellationToken);
+        cancellationToken = ownership.Token;
+        await RecoverCompactionsAsync(ownership);
         logger.LogDebug("starting optimize operation...");
 
         // look at each project
         logger.LogDebug("attempting to get a list of projects...");
         var projects = await this.GetProjectsAsync(cancellationToken);
         logger.LogDebug("successfully obtained a list of {x} projects.", projects.Count);
-        foreach (var project in projects)
+        foreach (var project in projects.Shuffle())
         {
-            // look at each experiment in the project
-            var experiments = await this.GetExperimentsAsync(project.Name, cancellationToken);
-            foreach (var experiment in experiments)
+            cancellationToken.ThrowIfCancellationRequested();
+            try
             {
-                // determine if we should optimize the experiment
-                var shouldOptimize = await this.ShouldBlobBeOptimizedAsync(experiment, cancellationToken);
-                if (!shouldOptimize) continue;
-
-                // optimize the experiment
-                try
+                var experiments = await this.GetExperimentsAsync(project.Name, cancellationToken);
+                foreach (var experiment in experiments.Shuffle())
                 {
-                    await this.OptimizeExperimentAsync(project.Name, experiment.Name, cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    try
+                    {
+                        if (!await this.ShouldBlobBeOptimizedAsync(experiment, cancellationToken)) continue;
+                        var container = await ConnectAsync(project.Name, cancellationToken);
+                        await new AppendBlobCompaction(logger, ownership).RunAsync(container, experiment.Name, recoveryOnly: false, cancellationToken);
+                    }
+                    catch (Exception exception) when (!cancellationToken.IsCancellationRequested && exception is not OperationCanceledException)
+                    {
+                        logger.LogError(exception,
+                            "event_name=compaction.optimization_failed run_id={run_id} trace_id={trace_id} project={project} experiment={experiment}",
+                            runId, Activity.Current?.TraceId.ToString(), project.Name, experiment.Name);
+                    }
                 }
-                catch (Exception)
-                {
-                    // still try and optimize other experiments
-                }
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested && exception is not OperationCanceledException)
+            {
+                logger.LogError(exception,
+                    "event_name=compaction.optimization_project_failed run_id={run_id} trace_id={trace_id} project={project}",
+                    runId, Activity.Current?.TraceId.ToString(), project.Name);
             }
         }
 

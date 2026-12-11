@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Azure;
 using Azure.Core;
@@ -151,6 +152,47 @@ public class BlobCompactionIntegrationTests(ITestOutputHelper output)
         }
     }
 
+    [AzuriteFact]
+    public async Task GlobalControlSerializesCompactionAcrossProjectContainers()
+    {
+        var client = CreateClient();
+        var firstProject = "global-first-" + Guid.NewGuid().ToString("N");
+        var secondProject = "global-second-" + Guid.NewGuid().ToString("N");
+        var firstContainer = client.GetBlobContainerClient(firstProject);
+        var secondContainer = client.GetBlobContainerClient(secondProject);
+        await firstContainer.CreateAsync();
+        await secondContainer.CreateAsync();
+        var policy = new PauseBeforeResetPolicy();
+        Task? optimization = null;
+        try
+        {
+            var service = BlobCompactionTests.CreateService(client);
+            await service.AddExperimentAsync(firstProject, new Experiment { Name = "experiment", Hypothesis = "first" });
+            await service.AddExperimentAsync(secondProject, new Experiment { Name = "experiment", Hypothesis = "second" });
+            optimization = BlobCompactionTests.CreateService(CreateClient(policy))
+                .OptimizeExperimentAsync(firstProject, "experiment");
+            await policy.Reached.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+            var error = await Assert.ThrowsAsync<HttpException>(() =>
+                service.OptimizeExperimentAsync(secondProject, "experiment"));
+            Assert.Equal(409, error.StatusCode);
+            await service.AddResultAsync(secondProject, "experiment", new Result { Set = "set-a", Ref = "concurrent" });
+            Assert.Equal(LeaseStatus.Unlocked,
+                (await firstContainer.GetBlobClient(".compaction/experiment-compaction.json").GetPropertiesAsync()).Value.LeaseStatus);
+            policy.Resume.TrySetResult();
+            await optimization;
+            await service.OptimizeExperimentAsync(secondProject, "experiment");
+            Assert.Single((await service.GetExperimentAsync(secondProject, "experiment")).Results!);
+        }
+        finally
+        {
+            policy.Resume.TrySetResult();
+            if (optimization is not null) await Record.ExceptionAsync(() => optimization);
+            await firstContainer.DeleteAsync();
+            await secondContainer.DeleteAsync();
+        }
+    }
+
     private static BlobServiceClient CreateClient(HttpPipelinePolicy? policy = null)
     {
         var options = new BlobClientOptions { Retry = { MaxRetries = 0 } };
@@ -179,6 +221,29 @@ public class BlobCompactionIntegrationTests(ITestOutputHelper output)
                 Injected = true;
                 throw new IOException("injected termination after lease-preserving overwrite");
             }
+        }
+    }
+
+    private sealed class PauseBeforeResetPolicy : HttpPipelinePolicy
+    {
+        internal TaskCompletionSource Reached { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int paused;
+
+        public override void Process(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline) =>
+            ProcessNext(message, pipeline);
+
+        public override async ValueTask ProcessAsync(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline)
+        {
+            var uri = message.Request.Uri.ToUri();
+            if (message.Request.Method == RequestMethod.Put &&
+                uri.AbsolutePath.EndsWith("/experiment.jsonl", StringComparison.Ordinal) &&
+                string.IsNullOrEmpty(uri.Query) && Interlocked.Exchange(ref paused, 1) == 0)
+            {
+                Reached.TrySetResult();
+                await Resume.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            await ProcessNextAsync(message, pipeline);
         }
     }
 

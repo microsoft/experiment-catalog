@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.Globalization;
@@ -35,6 +36,30 @@ public class ConfigTests
         Assert.Equal(expected, config.CONFIDENCE_LEVEL);
         Assert.Equal((expectedLower, expectedUpper),
             CalculateStatisticsService.CalculateConfidenceIntervalIndices(10000, (decimal)config.CONFIDENCE_LEVEL));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(10000)]
+    [InlineData(int.MaxValue)]
+    public async Task ProductionLoader_TwoDecimalConfidenceLevelsPreservePercentileCutoffs(int sampleCount)
+    {
+        for (var percent = 1; percent < 100; percent++)
+        {
+            var value = (percent / 100m).ToString("0.00", CultureInfo.InvariantCulture);
+            var config = await LoadConfigAsync(value, "en-US");
+            var expectedLower = (int)Math.Min(
+                (long)sampleCount * (100 - percent) / 200,
+                (sampleCount - 1) / 2);
+
+            Assert.Equal(
+                (expectedLower, sampleCount - 1 - expectedLower),
+                CalculateStatisticsService.CalculateConfidenceIntervalIndices(
+                    sampleCount, (decimal)config.CONFIDENCE_LEVEL));
+        }
     }
 
     [Theory]
