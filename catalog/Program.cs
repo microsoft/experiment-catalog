@@ -62,7 +62,6 @@ builder.Services.AddSingleton<CalculateStatisticsService>();
 builder.Services.AddSingleton<AnalysisService>();
 builder.Services.AddSingleton<ExperimentService>();
 builder.Services.AddSingleton<IDerivedMetricService, DerivedMetricService>();
-builder.Services.AddSingleton<ConcurrencyService>();
 builder.Services.AddHostedService<AzureBlobStorageMaintenanceService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<CalculateStatisticsService>());
 
@@ -70,7 +69,7 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<CalculateStatistic
 builder.Services
     .AddMcpServer()
     .WithHttpTransport()
-    .WithToolsFromAssembly()
+    .WithCatalogTools()
     .WithRequestFilters(filters => filters.AddCallToolFilter(McpToolExceptionFilter.Create()));
 
 // add controllers with OpenAPI

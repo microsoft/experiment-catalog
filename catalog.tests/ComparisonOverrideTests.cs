@@ -14,6 +14,172 @@ namespace Catalog.Tests;
 
 public class ComparisonOverrideTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Compare_RejectsConflictingAggregateFunctions(bool byRef, bool externalTarget)
+    {
+        var service = CreateService(out var storage);
+        var experiment = await storage.GetExperimentAsync("current", "experiment");
+        experiment.Baseline = "baseline";
+        foreach (var row in experiment.Results!)
+        {
+            row.Metrics!["accuracy"] = new Metric { Classification = "t+" };
+        }
+        var numericExperiment = externalTarget
+            ? await storage.GetExperimentAsync("foreign", "other")
+            : experiment;
+        foreach (var row in numericExperiment.Results!.Where(row => externalTarget || row.Set == "baseline"))
+        {
+            row.Metrics!["accuracy"] = new Metric { Value = 0.8m };
+        }
+        var target = externalTarget ? new ComparisonTarget("foreign", "other", "reference") : null;
+
+        var exception = await Assert.ThrowsAsync<HttpException>(async () =>
+        {
+            if (byRef)
+                await service.CompareByRefAsync("current", "experiment", "candidate", target: target);
+            else
+                await service.CompareAsync("current", "experiment", target: target);
+        });
+
+        Assert.Equal(400, exception.StatusCode);
+        Assert.Contains("accuracy", exception.Message);
+        Assert.Contains("Average", exception.Message);
+        Assert.Contains("Accuracy", exception.Message);
+        Assert.Contains("current/experiment", exception.Message);
+        Assert.Contains(externalTarget ? "foreign/other/reference" : "baseline", exception.Message);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Compare_RejectsConflictingPerRefFunctionsButHonorsFilters(bool byRef, bool filtered)
+    {
+        var service = CreateService(out var storage);
+        var experiment = await storage.GetExperimentAsync("current", "experiment");
+        foreach (var row in experiment.Results!)
+        {
+            row.Metrics!["accuracy"] = row.Ref == "a"
+                ? new Metric { Classification = "t+" }
+                : new Metric { Value = 0.8m };
+        }
+
+        async Task Compare()
+        {
+            if (byRef)
+                await service.CompareByRefAsync("current", "experiment", "candidate", filtered ? "focus" : "");
+            else
+                await service.CompareAsync("current", "experiment", filtered ? "focus" : "");
+        }
+
+        if (filtered)
+        {
+            await Compare();
+        }
+        else
+        {
+            var exception = await Assert.ThrowsAsync<HttpException>(Compare);
+            Assert.Contains("ref 'b'", exception.Message);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Compare_RejectsConflictingProjectBaseline(bool byRef)
+    {
+        var service = CreateService(out var storage);
+        var experiment = await storage.GetExperimentAsync("current", "experiment");
+        foreach (var row in experiment.Results!)
+        {
+            row.Metrics!["accuracy"] = new Metric { Classification = "t+" };
+        }
+        storage.ProjectBaseline = new Experiment
+        {
+            Name = "project-baseline",
+            Hypothesis = "test",
+            Results =
+            [
+                new Result { Set = "reference", Ref = "a", Metrics = new() { ["accuracy"] = new() { Value = 0.8m } } },
+            ],
+        };
+
+        var exception = await Assert.ThrowsAsync<HttpException>(async () =>
+        {
+            if (byRef)
+                await service.CompareByRefAsync("current", "experiment", "candidate");
+            else
+                await service.CompareAsync("current", "experiment");
+        });
+
+        Assert.Equal(400, exception.StatusCode);
+        Assert.Contains("project baseline current/project-baseline/reference", exception.Message);
+        Assert.Contains("accuracy", exception.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Compare_ExplicitFunctionOverridesInference(bool byRef)
+    {
+        var service = CreateService(out var storage);
+        storage.MetricDefinitions.Add(new MetricDefinition
+        {
+            Name = "accuracy",
+            AggregateFunction = AggregateFunctions.Average,
+        });
+        var experiment = await storage.GetExperimentAsync("current", "experiment");
+        foreach (var row in experiment.Results!)
+        {
+            row.Metrics!["accuracy"] = row.Set == "candidate" && row.Ref == "b"
+                ? new Metric { Classification = "t+" }
+                : new Metric { Value = 0.8m };
+        }
+
+        if (byRef)
+        {
+            var comparison = await service.CompareByRefAsync("current", "experiment", "candidate");
+            Assert.Equal(0.8m, comparison.ExperimentSet!.Results!["a"].Metrics!["accuracy"].Value);
+        }
+        else
+        {
+            var comparison = await service.CompareAsync("current", "experiment");
+            Assert.All(comparison.Sets!, set => Assert.Equal(0.8m, set.Result!.Metrics!["accuracy"].Value));
+        }
+        Assert.Equal(AggregateFunctions.Average, storage.MetricDefinitions.Single(metric => metric.Name == "accuracy").AggregateFunction);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Compare_MatchingInferredFunctionsSucceedWithoutAddingDefinitions(bool byRef)
+    {
+        var service = CreateService(out var storage);
+        var experiment = await storage.GetExperimentAsync("current", "experiment");
+        foreach (var row in experiment.Results!)
+        {
+            row.Metrics!["accuracy"] = new Metric { Classification = "t+" };
+        }
+
+        if (byRef)
+        {
+            var comparison = await service.CompareByRefAsync("current", "experiment", "candidate");
+            Assert.Equal(1m, comparison.ExperimentSet!.Results!["a"].Metrics!["accuracy"].Value);
+            Assert.False(comparison.MetricDefinitions!.ContainsKey("accuracy"));
+        }
+        else
+        {
+            var comparison = await service.CompareAsync("current", "experiment");
+            Assert.All(comparison.Sets!, set => Assert.Equal(1m, set.Result!.Metrics!["accuracy"].Value));
+            Assert.False(comparison.MetricDefinitions!.ContainsKey("accuracy"));
+        }
+    }
+
     [Fact]
     public async Task CompareAsync_OverrideUsesSelectedSetAndOmitsStoredStatistics()
     {
@@ -300,7 +466,10 @@ public class ComparisonOverrideTests
         Assert.Equal(new ComparisonTarget("foreign", "other", "reference"), request!.ComparisonTarget);
     }
 
-    private static ExperimentService CreateService(out TestStorage storage, IDerivedMetricService? derivedMetrics = null)
+    internal static ExperimentService CreateService(
+        out TestStorage storage,
+        IDerivedMetricService? derivedMetrics = null,
+        Config? config = null)
     {
         var baseline = new Experiment
         {
@@ -316,7 +485,7 @@ public class ComparisonOverrideTests
                 new Statistics
                 {
                     BaselineExperiment = "experiment", BaselineSet = "baseline", Set = "candidate",
-                    BaselineResultCount = 2, SetResultCount = 2, NumSamples = 10000, ConfidenceLevel = 0.95m,
+                    BaselineResultCount = 2, SetResultCount = 2, NumSamples = 10000, ConfidenceLevel = 0.95,
                     Metrics = new() { ["score"] = new Metric { PValue = 0.01m } },
                 },
             ],
@@ -331,10 +500,12 @@ public class ComparisonOverrideTests
             ],
         };
         storage = new TestStorage(baseline, other);
+        baseline.Statistics![0].MetricDefinitionsHash = Statistics.GetMetricDefinitionsHash(storage.MetricDefinitions);
+        baseline.Statistics[0].MinIterations = (config ?? new Config()).MIN_ITERATIONS_TO_CALC_PVALUES;
         return new ExperimentService(
             NullLogger<ExperimentService>.Instance,
             storage,
-            new TestConfigFactory(),
+            new TestConfigFactory(config),
             derivedMetrics ?? new NoDerivedMetrics());
     }
 
@@ -345,10 +516,10 @@ public class ComparisonOverrideTests
         Metrics = new() { ["score"] = new Metric { Value = value } },
     };
 
-    private sealed class TestConfigFactory : IConfigFactory<IConfig>
+    internal sealed class TestConfigFactory(Config? config = null) : IConfigFactory<IConfig>
     {
         public Task<IConfig> GetAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult<IConfig>(new Config());
+            Task.FromResult<IConfig>(config ?? new Config());
     }
 
     private sealed class NoDerivedMetrics : IDerivedMetricService
@@ -377,8 +548,12 @@ public class ComparisonOverrideTests
         }
     }
 
-    private sealed class TestStorage(Experiment baseline, Experiment other) : IStorageService
+    internal sealed class TestStorage(Experiment baseline, Experiment other) : IStorageService
     {
+        public List<Statistics> WrittenStatistics { get; } = [];
+        public Experiment? ProjectBaseline { get; set; }
+        public List<MetricDefinition> MetricDefinitions { get; } =
+            [new MetricDefinition { Name = "score", AggregateFunction = AggregateFunctions.Average, Min = 0, Max = 10 }];
         public List<string> MetricProjects { get; } = [];
         public Dictionary<string, List<string>> TagRefs { get; } = new()
         {
@@ -388,18 +563,19 @@ public class ComparisonOverrideTests
         public Task<Experiment> GetExperimentAsync(string project, string experiment, bool includeResults = true, CancellationToken cancellationToken = default) =>
             Task.FromResult(experiment == "other" ? other : baseline);
         public Task<Experiment> GetProjectBaselineAsync(string project, CancellationToken cancellationToken = default) =>
-            Task.FromResult(baseline);
+            Task.FromResult(ProjectBaseline ?? baseline);
         public Task<IList<MetricDefinition>> GetMetricsAsync(string project, CancellationToken cancellationToken = default)
         {
             MetricProjects.Add(project);
             return Task.FromResult<IList<MetricDefinition>>(
-                [new MetricDefinition { Name = "score", AggregateFunction = AggregateFunctions.Average, Min = 0, Max = 10 }]);
+                JsonConvert.DeserializeObject<List<MetricDefinition>>(JsonConvert.SerializeObject(MetricDefinitions))!);
         }
         public Task<IList<Tag>> GetTagsAsync(string project, IEnumerable<string> names, CancellationToken cancellationToken = default) =>
             Task.FromResult<IList<Tag>>(names.Select(name => new Tag { Name = name, Refs = TagRefs[name] }).ToList());
         public bool TryValidProjectName(string? name, out string? error) => throw new NotSupportedException();
         public bool TryValidExperimentName(string? name, out string? error) => throw new NotSupportedException();
-        public Task<IList<Project>> GetProjectsAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IList<Project>> GetProjectsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IList<Project>>([new Project { Name = "current" }]);
         public Task<Project> GetProjectAsync(string project, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task AddProjectAsync(Project project, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<Project> SetProjectDisplayAsync(string project, ProjectDisplay display, CancellationToken cancellationToken = default) => throw new NotSupportedException();
@@ -409,14 +585,21 @@ public class ComparisonOverrideTests
         public Task AddMetricsAsync(string project, IList<MetricDefinition> metrics, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IList<CustomLink>> GetLinksAsync(string project, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task SetLinksAsync(string project, IList<CustomLink> links, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<IList<Experiment>> GetExperimentsAsync(string project, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IList<Experiment>> GetExperimentsAsync(string project, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IList<Experiment>>([baseline]);
         public Task AddExperimentAsync(string project, Experiment experiment, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<Experiment> SetExperimentDisplayAsync(string project, string experiment, CardDisplay display, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task SetExperimentAsBaselineAsync(string project, string experiment, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task SetBaselineForExperiment(string project, string experiment, string set, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task AddResultAsync(string project, string experiment, Result result, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task HideSetAsync(string project, string experiment, string set, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task AddStatisticsAsync(string project, string experiment, Statistics statistics, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task AddStatisticsAsync(string project, string experiment, Statistics statistics, CancellationToken cancellationToken = default)
+        {
+            WrittenStatistics.Add(statistics);
+            (baseline.Statistics ??= []).Add(
+                JsonConvert.DeserializeObject<Statistics>(JsonConvert.SerializeObject(statistics))!);
+            return Task.CompletedTask;
+        }
         public Task OptimizeExperimentAsync(string project, string experiment, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<Stream> DownloadExperimentAsync(string project, string experiment, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
