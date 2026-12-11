@@ -44,12 +44,24 @@ public class CalculateStatisticsService(
     /// <param name="experimentSet">The specific set within the experiment to evaluate.</param>
     /// <param name="cancellationToken">Token to cancel the operation.</param>
     /// <returns>A Statistics object containing statistics for each metric, or null if calculation fails.</returns>
-    public async Task<Statistics?> CalculateAsync(
+    public Task<Statistics?> CalculateAsync(
         Experiment baseline,
         string? baselineSet,
         Experiment experiment,
         string? experimentSet,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        CalculateCoreAsync(
+            baseline, baselineSet, experiment, experimentSet,
+            Statistics.GetMetricDefinitionsHash(experiment.MetricDefinitions?.Values.AsEnumerable() ?? []),
+            cancellationToken);
+
+    private async Task<Statistics?> CalculateCoreAsync(
+        Experiment baseline,
+        string? baselineSet,
+        Experiment experiment,
+        string? experimentSet,
+        string metricDefinitionsHash,
+        CancellationToken cancellationToken)
     {
         // validate that both sets have results
         var baselineResultCount = baseline.Results?.Count(x => x.Set == baselineSet);
@@ -84,6 +96,8 @@ public class CalculateStatisticsService(
             SetResultCount = setResultCount ?? 0,
             NumSamples = config.CALC_PVALUES_USING_X_SAMPLES,
             ConfidenceLevel = config.CONFIDENCE_LEVEL,
+            MinIterations = config.MIN_ITERATIONS_TO_CALC_PVALUES,
+            MetricDefinitionsHash = metricDefinitionsHash,
             Metrics = new Dictionary<string, Metric>(),
         };
 
@@ -464,13 +478,14 @@ public class CalculateStatisticsService(
         // load and attach metric definitions
         experiment.MetricDefinitions = (await storageService.GetMetricsAsync(request.Project, cancellationToken))
             .ToDictionary(x => x.Name);
+        var metricDefinitionsHash = Statistics.GetMetricDefinitionsHash(experiment.MetricDefinitions.Values);
 
         // determine the baseline
         var baseline = string.Equals(experiment.Baseline, ":project", StringComparison.OrdinalIgnoreCase)
             ? await storageService.GetProjectBaselineAsync(request.Project, cancellationToken)
             : experiment;
         baseline.MetricDefinitions = experiment.MetricDefinitions;
-        var baselineSet = baseline.BaselineSet ?? baseline.LastSet;
+        var (_, baselineSet) = DetermineBaseline(baseline, experiment);
         var baselineResultCount = baseline.Results?.Count(x => x.Set == baselineSet);
 
         // process each set in the experiment
@@ -483,6 +498,7 @@ public class CalculateStatisticsService(
                 baseline,
                 baselineSet,
                 baselineResultCount,
+                metricDefinitionsHash,
                 cancellationToken);
         }
     }
@@ -518,11 +534,12 @@ public class CalculateStatisticsService(
         // load metric definitions for the project (shared across all experiments)
         var metricDefinitions = (await storageService.GetMetricsAsync(projectGroup.Name, cancellationToken))
             .ToDictionary(x => x.Name);
+        var metricDefinitionsHash = Statistics.GetMetricDefinitionsHash(metricDefinitions.Values);
 
         // process each recent experiment
         foreach (var recentExperiment in projectGroup.Experiments)
         {
-            await ProcessExperimentAsync(projectGroup, recentExperiment, metricDefinitions, cancellationToken);
+            await ProcessExperimentAsync(projectGroup, recentExperiment, metricDefinitions, metricDefinitionsHash, cancellationToken);
         }
 
         logger.LogInformation("completed processing project '{Project}'.", projectGroup.Name);
@@ -535,6 +552,7 @@ public class CalculateStatisticsService(
         ProjectGroup projectGroup,
         Experiment recentExperiment,
         Dictionary<string, MetricDefinition> metricDefinitions,
+        string metricDefinitionsHash,
         CancellationToken cancellationToken)
     {
         logger.LogInformation(
@@ -573,6 +591,7 @@ public class CalculateStatisticsService(
                 baseline,
                 baselineSet,
                 baselineResultCount,
+                metricDefinitionsHash,
                 cancellationToken);
         }
 
@@ -615,6 +634,7 @@ public class CalculateStatisticsService(
         Experiment baseline,
         string? baselineSet,
         int? baselineResultCount,
+        string metricDefinitionsHash,
         CancellationToken cancellationToken)
     {
         // skip if this set is the baseline set (can't compare baseline to itself)
@@ -631,6 +651,7 @@ public class CalculateStatisticsService(
         var alreadyExists = await StatisticsAlreadyExistAsync(
             experiment, baseline.Name, baselineSet,
             set, baselineResultCount, setResultCount,
+            metricDefinitionsHash,
             cancellationToken);
         if (alreadyExists)
         {
@@ -644,7 +665,7 @@ public class CalculateStatisticsService(
         logger.LogInformation(
             "calculating statistics for set '{Project}/{Experiment}/{Set}'...",
             projectName, experiment.Name, set);
-        var statistics = await CalculateAsync(baseline, baselineSet, experiment, set, cancellationToken);
+        var statistics = await CalculateCoreAsync(baseline, baselineSet, experiment, set, metricDefinitionsHash, cancellationToken);
         if (statistics is not null)
         {
             await storageService.AddStatisticsAsync(projectName, experiment.Name, statistics, cancellationToken);
@@ -662,7 +683,7 @@ public class CalculateStatisticsService(
 
     /// <summary>
     /// Checks if valid p-values already exist for the given set with matching parameters.
-    /// P-values are considered stale if the result counts, sample size, or confidence level have changed.
+    /// P-values are stale when result counts, metric definitions, or calculation settings change.
     /// </summary>
     private async Task<bool> StatisticsAlreadyExistAsync(
         Experiment experiment,
@@ -671,6 +692,7 @@ public class CalculateStatisticsService(
         string set,
         int? baselineResultCount,
         int? setResultCount,
+        string metricDefinitionsHash,
         CancellationToken cancellationToken = default)
     {
         // get configuration
@@ -683,7 +705,9 @@ public class CalculateStatisticsService(
             pv.BaselineResultCount == baselineResultCount &&
             pv.SetResultCount == setResultCount &&
             pv.NumSamples == config.CALC_PVALUES_USING_X_SAMPLES &&
-            pv.ConfidenceLevel == config.CONFIDENCE_LEVEL) ?? false;
+            pv.ConfidenceLevel == config.CONFIDENCE_LEVEL &&
+            pv.MinIterations == config.MIN_ITERATIONS_TO_CALC_PVALUES &&
+            pv.MetricDefinitionsHash == metricDefinitionsHash) ?? false;
     }
 
     /// <summary>
