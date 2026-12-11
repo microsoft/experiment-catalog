@@ -29,7 +29,7 @@ public class Statistics : StorageRecord
     public int NumSamples { get; set; }
 
     [JsonProperty("confidence_level")]
-    public decimal ConfidenceLevel { get; set; }
+    public double ConfidenceLevel { get; set; }
 
     [JsonProperty("min_iterations", NullValueHandling = NullValueHandling.Ignore)]
     public int? MinIterations { get; set; }

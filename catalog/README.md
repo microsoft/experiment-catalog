@@ -30,13 +30,13 @@ To configure the solution, you must provide the following environment variables.
 
 - **AZURE_STORAGE_OPTIMIZE_EVERY_X_MINUTES** [DEFAULT: 0]: The number of minutes that must pass since the last optimization attempt before the catalog will attempt to optimize anything again. Set to 0 to disable automatic optimization. Each file is checked against **REQUIRED_BLOCK_SIZE_IN_KB_FOR_OPTIMIZE** and **MINUTES_TO_BE_IDLE** to determine if it is eligible.
 
-- **CALC_PVALUES_USING_X_SAMPLES** [DEFAULT: 10000]: The number of samples to use when calculating p-values via bootstrap sampling.
+- **CALC_PVALUES_USING_X_SAMPLES** [DEFAULT: 10000]: The number of samples to use for permutation-test p-values and bootstrap confidence intervals. Must be at least 1.
 
 - **CALC_PVALUES_EVERY_X_MINUTES** [DEFAULT: 0]: The frequency in minutes to automatically calculate p-values. Set to 0 to disable.
 
 - **MIN_ITERATIONS_TO_CALC_PVALUES** [DEFAULT: 5]: The minimum number of iterations required before p-values can be calculated.
 
-- **CONFIDENCE_LEVEL** [DEFAULT: 0.95]: The confidence level to use for statistical calculations.
+- **CONFIDENCE_LEVEL** [DEFAULT: 0.95]: The confidence level to use for statistical calculations. Parsed as a double using the process's current culture, consistent with NetBricks (for example, `0.95` in `en-US` or `0,95` in `de-DE`). Must be finite, greater than 0, and less than 1. Use up to two decimal places; exact preservation of additional precision at percentile cutoffs is not guaranteed.
 
 - **PRECISION_FOR_CALC_VALUES** [DEFAULT: 4]: The number of decimal places to use for calculated values.
 
