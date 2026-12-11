@@ -126,6 +126,20 @@ else
   fail "Python 3 not found"
 fi
 
+# --- Java (TLA+ model checker for make formal) ---
+echo "==> Checking Java..."
+if command -v java >/dev/null 2>&1; then
+  java_version=$(java -version 2>&1 | head -n 1)
+  java_major=$(sed -E 's/.*version "([0-9]+).*/\1/' <<<"$java_version")
+  if [ "$java_major" -ge 11 ] 2>/dev/null; then
+    ok "$java_version"
+  else
+    fail "Java 11+ required for make formal, found $java_version"
+  fi
+else
+  fail "Java not found (install a JDK 11+, e.g. Temurin, for make formal)"
+fi
+
 # --- Optional tools ---
 echo "==> Checking optional tools..."
 if command -v shellcheck >/dev/null 2>&1; then
