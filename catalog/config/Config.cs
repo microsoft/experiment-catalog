@@ -47,7 +47,7 @@ public class Config : IConfig, IValidatableObject
     public int MIN_ITERATIONS_TO_CALC_PVALUES { get; set; } = 5;
 
     [SetValue("CONFIDENCE_LEVEL")]
-    public decimal CONFIDENCE_LEVEL { get; set; } = 0.95m;
+    public double CONFIDENCE_LEVEL { get; set; } = 0.95;
 
     [SetValue("PRECISION_FOR_CALC_VALUES")]
     public int PRECISION_FOR_CALC_VALUES { get; set; } = 4;
@@ -175,6 +175,20 @@ public class Config : IConfig, IValidatableObject
 
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
+        if (CALC_PVALUES_USING_X_SAMPLES < 1)
+        {
+            yield return new ValidationResult(
+                "CALC_PVALUES_USING_X_SAMPLES must be at least 1.",
+                new[] { nameof(CALC_PVALUES_USING_X_SAMPLES) });
+        }
+
+        if (!double.IsFinite(CONFIDENCE_LEVEL) || CONFIDENCE_LEVEL <= 0 || CONFIDENCE_LEVEL >= 1)
+        {
+            yield return new ValidationResult(
+                "CONFIDENCE_LEVEL must be greater than 0 and less than 1.",
+                new[] { nameof(CONFIDENCE_LEVEL) });
+        }
+
         if (string.IsNullOrEmpty(AZURE_STORAGE_ACCOUNT_NAME) && string.IsNullOrEmpty(AZURE_STORAGE_ACCOUNT_CONNSTRING))
         {
             yield return new ValidationResult(

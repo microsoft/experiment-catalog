@@ -601,8 +601,8 @@ public class Experiment()
             {
                 var hasAnnotations = x.Annotations is not null && x.Annotations.Count > 0;
                 var hasMetrics = x.Metrics is not null && x.Metrics.Count > 0;
-                if (hasAnnotations && !hasMetrics) return true;
-                if (x.Ref is null) return false;
+                if (x.Ref is null && hasAnnotations && !hasMetrics) return true;
+                if (x.Ref is null) return !hasIncludeTags;
                 if (hasExcludeTags)
                 {
                     foreach (var tag in excludeTags!)
