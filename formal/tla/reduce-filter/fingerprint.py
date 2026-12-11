@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fingerprint the C# code that ReduceOrder.tla models.
+"""Fingerprint the C# code that ReduceOrder.tla and TagFilter.tla model.
 
 The hash covers the listed members with whitespace collapsed, so formatting
 changes do not trip it but any change to tokens, including comments, does.
@@ -29,6 +29,8 @@ MODELLED = [
     ("catalog/models/Experiment.cs", "ResolveAggregateFunction"),
     ("catalog/models/Experiment.cs", "Reduce"),
     ("catalog/services/AggregateFunctionValidator.cs", None),
+    ("catalog/models/Experiment.cs", "Filter"),
+    ("catalog/controllers/ResultsController.cs", "Add"),
 ]
 
 
@@ -100,11 +102,11 @@ def main() -> int:
         if not changed:
             print("modelled code fingerprint: ok")
             return 0
-        print("Modelled code changed since ReduceOrder.tla was last reviewed:")
+        print("Modelled code changed since ReduceOrder.tla or TagFilter.tla was last reviewed:")
         for k in changed:
             print(f"  - {k}")
         print("Update the model if the contract changed, then run:")
-        print("  python3 formal/tla/reduce/fingerprint.py --update")
+        print("  python3 formal/tla/reduce-filter/fingerprint.py --update")
         return 1
     print(render(hashes), end="")
     return 0

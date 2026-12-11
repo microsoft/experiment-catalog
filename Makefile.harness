@@ -24,7 +24,7 @@ ci: smoke check test
 
 formal:
 	@./formal/tla/blob-optimize/run.sh --check
-	@./formal/tla/reduce/run.sh --check
+	@./formal/tla/reduce-filter/run.sh --check
 
 dependency-inventory:
 	@./scripts/compliance/export_dependency_inventory.sh

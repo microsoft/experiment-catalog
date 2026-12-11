@@ -9,3 +9,5 @@ f0f78bfacc24ad4b  catalog/models/Experiment.cs#TryReduceAsF1
 1da3a9b89238fe32  catalog/models/Experiment.cs#ResolveAggregateFunction
 0056b2e58110dd6b  catalog/models/Experiment.cs#Reduce
 06073eb5e93d9582  catalog/services/AggregateFunctionValidator.cs
+0b05d2986f08f49c  catalog/models/Experiment.cs#Filter
+42d8fc70fa1e26c0  catalog/controllers/ResultsController.cs#Add
