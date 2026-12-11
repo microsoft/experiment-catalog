@@ -5,10 +5,19 @@ description: "Check a change to experiment blob compaction, appends, loads, or t
 
 # Verify blob compaction with TLA+
 
+Goal: Keep the bounded compaction model aligned with the covered C# protocol.
+
+Success means: Fixed-code scenarios pass, mutation checks produce their named
+violations, and reviewed code fingerprints match.
+
+Stop when: `make formal` passes and the coverage record describes the reviewed
+revision, changes, and limitations.
+
 `formal/tla/blob-optimize/BlobOptimize.tla` models experiment blob compaction
 racing with result writers, readers, the recovery scan, and other compactors.
-Each step in the model is one Azure Storage call in the C#. TLC tries every order
-of those calls and reports a step-by-step counterexample when a property breaks.
+Storage calls become atomic transitions; local computation and selected read-only
+checks are collapsed as documented in the README. TLC explores the bounded
+interleavings and reports a step-by-step counterexample when a property breaks.
 `make ci` runs it. If you change covered code, CI fails until the model again
 describes your code, or until you show that the change does not affect the protocol.
 
@@ -34,12 +43,20 @@ ignoring whitespace. `code.fingerprint` holds the hashes at the last sync.
 | `AppendBlobCompaction.EnsureAvailableAsync`                                                                                                                 | `WEnsure`, `REnsure`                                                                                |
 | `AzureBlobStorageService`: `AddStorageRecord`, `AppendRecordAsync`, `AddExperimentAsync`, `SetExperimentDisplayAsync`, `SetBaselineForExperiment`           | `WEnsure`, `WExists`, `WAppend`                                                                     |
 | `AzureBlobStorageService`: `LoadExperimentAsync`, `DownloadExperimentAsync`, the `-optimizing` filter in `GetExperimentsAsync`                              | `REnsure` and the reader actions after it                                                           |
-| `AzureBlobStorageService.RecoverCompactionsAsync`                                                                                                           | `RecStart`, `RecoveryNeeded`                                                                        |
+| `BlobCompactionOwnership.cs`: acquire, renew, cancellation and dispose | `Acquire`, `RenewForSave`, `Expire`, `Finish`; `ctl.owner` represents global ownership |
+| `AppendBlobCompaction.SaveAsync` | Separate `RenewForSave` and ETag-CAS `Save`; `st.cver` is response metadata |
+| `AppendBlobCompaction.CleanupOrphansAsync` | `OrphanList`, `OrphanProps`, `OrphanDelete` (listed generation, unlocked source, ownership renewal, conditional delete) |
+| `AzureBlobStorageService.RecoverCompactionsAsync` (all overloads), `RecoverProjectCompactionsAsync` | `RecStart`, `RecoveryNeeded`: inspect completed journals and sweep reserved-prefix copies |
 | `AzureBlobStorageService`: `OptimizeExperimentAsync`, `OptimizeAsync`; `ExperimentsController.Optimize`                                                     | `Start` (one compactor run)                                                                         |
 | `MaintenanceLock.cs`, `AzureBlobStorageMaintenanceService.cs`                                                                                               | Which compactors and recoverers may overlap in each `MC_*.cfg`                                      |
 
-**Sync commit:** `ed9ff1a` (merge of #191). Covered code is unchanged through
-`49438be`. Move this forward only after you confirm that the model describes the
+**Sync commit:** `23bde2a` (main including #194 and the storage-concurrency fix
+#199). The model now represents global ownership, ETag-conditioned saves, retained
+lease history, phase-independent lease repair and orphan sweeping.
+The `GetExperimentsAsync` semaphore changes limit batch concurrency; each
+load still follows the same reader protocol. Maintenance 409 handling and
+structured logs leave the storage protocol unchanged.
+Move this forward only after you confirm that the model describes the
 covered code at the new commit, in the same change that runs `fingerprint.py --update`.
 
 ## Bounds and assumptions
@@ -48,8 +65,11 @@ covered code at the new commit, in the same change that runs `fingerprint.py --u
   2 compactors, 1 recoverer, 2 writers, and 1 reader.
 - At most 1 crash or exception (`MaxAborts`) and 1 control-lease expiry while
   its owner is still alive (`MaxStale`).
-- Lease IDs and recovery names come from a pool of `MaxIds`. Recoverers stop
-  starting when fewer than 3 remain, so the pool running out never causes a trace.
+- Lease IDs and recovery names come from a pool of `MaxIds` (24 in stalled-owner
+  scenarios). `IdBudgetSufficient` checks that this bound permits further recovery.
+- Model one experiment under the account-wide owner. Treat terminal recovery
+  safety separately from multi-project fairness and eventual scheduling.
+- Read the README fidelity notes for collapsed operations and recovery scans.
 - Not covered: hash collisions, an experiment whose header is already invalid,
   the by-design 409 from `GetExperimentsAsync` during compaction, and any blob
   write outside the code in the coverage record.
@@ -60,9 +80,9 @@ Needs Java 11+ and Python 3. The first run downloads a pinned, checksum-verified
 `tla2tools.jar`.
 
 ```bash
-make formal                                                   # gate: results vs expected.txt, then fingerprint (~25 s)
+make formal                                                   # gate: results vs expected.txt, then fingerprint
 formal/tla/blob-optimize/run.sh                               # every model with its result
-formal/tla/blob-optimize/run.sh 4_crash_strands | python3 formal/tla/blob-optimize/pretty_trace.py
+formal/tla/blob-optimize/run.sh 9_skip_complete | python3 formal/tla/blob-optimize/pretty_trace.py
 python3 formal/tla/blob-optimize/fingerprint.py --check       # which covered members changed
 ```
 
@@ -111,7 +131,12 @@ Print the trace and replay it against the real code one step at a time.
 
 ### Show that an updated model can still fail
 
-A PASS on an updated model counts only if the update can still fail. Break the
+A PASS on an updated model counts only if the update can still fail. Keep the
+permanent mutation checks: `9_skip_complete` restores phase-filtered recovery
+and violates `RecoversWhenQuiescent`; `10_skip_sweep` omits orphan collection
+and violates `NoOrphanCopies`. Keep `11_completion` as a negative reachability
+check: TLC violates `NeverCompletes` by reaching successful compaction.
+For further protocol changes, break the
 new code in a scratch edit the way a property guards against (drop a lease
 condition, skip a verify, reorder two calls), mirror it in the model, confirm
 that TLC reports a violation, then revert both. For example, making

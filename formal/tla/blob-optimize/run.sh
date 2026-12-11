@@ -23,11 +23,14 @@ if [[ ! -f "$JAR" ]]; then
   mv "$JAR.tmp" "$JAR"
 fi
 
+STATE_DIR="$(mktemp -d .tools/states.XXXXXX)"
+trap 'rm -rf "$STATE_DIR"' EXIT
+
 # TLC drops BlobOptimize_TTrace_* files next to the spec on violation; remove them.
 tlc() {
   local rc=0
   java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -workers auto -deadlock \
-    -metadir .tools/states -config "MC_$1.cfg" BlobOptimize.tla || rc=$?
+    -metadir "$STATE_DIR" -config "MC_$1.cfg" BlobOptimize.tla || rc=$?
   rm -f BlobOptimize_TTrace_*
   return "$rc"
 }
@@ -47,6 +50,7 @@ result_of() {
 }
 
 if [[ "${1:-}" == "--check" ]]; then
+  python3 -m unittest discover -s . -p 'test_fingerprint.py'
   failures=0
   printf "%-18s %-22s %-22s\n" MODEL EXPECTED ACTUAL
   while read -r name expected _; do

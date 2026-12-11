@@ -1,6 +1,5 @@
 # Expected TLC result per model: PASS, or the name of the invariant TLC reports
-# as violated. Bug models fail on purpose; each one documents an open issue.
-# When a fix lands, change the entry to PASS in the same PR.
+# as violated. Only explicit mutation/witness checks fail on purpose.
 #
 # Models 1-6 reproduced #176-#181 against the original optimize protocol. The
 # lease-protected compaction from #191 fixes them; they stay as regression checks.
@@ -13,5 +12,8 @@
 4_crash_strands    PASS                   #179 (fixed by #191)
 5_retry_wipes      PASS                   #180 (fixed by #191)
 6_two_replicas     PASS                   #181, #183 (fixed by #191)
-7_stale_owner      RecoversWhenQuiescent  #192
-8_orphan_copy      NoOrphanCopies         #193
+7_stale_owner      PASS                   #192 (fixed by #194)
+8_orphan_copy      PASS                   #193 (fixed by #194)
+9_skip_complete    RecoversWhenQuiescent  #192 mutation: skip completed journals
+10_skip_sweep      NoOrphanCopies         #193 mutation: omit orphan sweep
+11_completion      NeverCompletes         witness: compaction really completes

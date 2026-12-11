@@ -1,9 +1,10 @@
 # TLA+ model: experiment blob compaction
 
 A model of the lease-protected, recoverable compaction in
-`catalog/services/AppendBlobCompaction.cs` (introduced by #191) racing with
+`catalog/services/AppendBlobCompaction.cs` and `BlobCompactionOwnership.cs`
+(introduced by #191 and fixed by #194) racing with
 result writers, experiment readers, the recovery scan, and other compactors.
-TLC tries every interleaving of individual Azure Storage calls and reports a
+TLC explores the modelled storage-call interleavings and reports a
 step-by-step counterexample when a property fails.
 
 ## Run
@@ -13,25 +14,32 @@ Requires Java 11+ and Python 3. The script downloads a pinned, checksum-verified
 
 ```bash
 make formal                                        # CI gate, from the repo root
-./run.sh                                           # summary of all models (~30 s)
-./run.sh 7_stale_owner | python3 pretty_trace.py   # one condensed counterexample
+./run.sh                                           # summary of all models
+./run.sh 9_skip_complete | python3 pretty_trace.py  # mutation counterexample
 ```
 
 ## What is modelled
 
 Blobs: the experiment `<exp>.jsonl` (`src`), the control blob
 `.compaction/<exp>-compaction.json` (`ctl`: phase, `LeaseIds`, `RecoveryName`,
-`RecoveryETag`, `RetiredCopies`, plus its 60 s control lease), and recovery
-copies `<exp>-optimizing-<guid>.jsonl` (`rb`). Each action is one Azure call.
+`RecoveryETag`, `RetiredCopies`, and response ETag), and recovery
+copies `.compaction/<exp>-optimizing-<guid>.jsonl` (`rb`). Ownership is a
+separate account-wide 60 s lease on `$root/.experiment-catalog-compaction`;
+`ctl.owner` represents that global lease, not a lease on the journal.
 
 | Actor     | Steps                                                                                                                                                  |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Compactor | `RunAsync`: create control blob, acquire control lease, read state, then by phase: cleanup, fence source (`LeaseIds` history, acquire or change lease), prepare (validate header, new recovery copy, copy, verify), restore (truncate under lease, copy back, verify), release, complete, cleanup |
-| Recoverer | `RecoverCompactionsAsync` → `RunAsync(recoveryOnly)`, on every maintenance loop, for control blobs not complete or with cleanup pending                       |
+| Compactor | Acquire global ownership, `RunAsync`: create/read control blob, inspect even completed sources for orphan leases, cleanup, fence source (retained `LeaseIds` history), prepare, verify, restore under lease, verify, release, complete, cleanup |
+| Recoverer | `RecoverProjectCompactionsAsync` visits every journal including completed ones, then `CleanupOrphansAsync` lists reserved-prefix copies, checks source availability, renews ownership, and deletes the listed generation by ETag |
 | Writer    | `AddStorageRecord`: `EnsureAvailableAsync` (409 unless complete), `Exists` (404), `AppendBlock` without a lease (leased → 409)                        |
 | Reader    | `LoadExperimentAsync`: `EnsureAvailableAsync`, `GetProperties` (locked → 409), download                                                               |
-| Abort     | An exception (the `finally` releases the control lease) or a crash (it does not), after any step, so lost responses are covered                       |
-| Expire    | The control lease expires. With a live owner this is a stalled process (GC pause, VM freeze, delayed request); bounded by `MaxStale`                   |
+| Abort     | An exception (`DisposeAsync` releases global ownership) or a crash (it does not), after any step, covering calls that landed before the failure |
+| Expire    | Global ownership expires under a crash or a live stalled process; bounded by `MaxStale`. An already-sent request can still land after expiry |
+
+`SaveAsync` is **two steps**: ownership renewal, then `UploadAsync(IfMatch=ETag)`.
+Expiry or another owner's save can occur between them. The response ETag is
+kept in local `st.cver`; a stale journal write fails even if the source request
+already landed. Source lease candidates survive successful fencing and new runs.
 
 Properties:
 
@@ -53,10 +61,13 @@ Properties:
 | `4_crash_strands`  | 1 reader + 1 compactor + recovery, 1 abort | PASS: was [#179](https://github.com/microsoft/experiment-catalog/issues/179), fixed by #191 |
 | `5_retry_wipes`    | 1 writer + 2 runs + recovery, 1 abort      | PASS: was [#180](https://github.com/microsoft/experiment-catalog/issues/180), fixed by #191 |
 | `6_two_replicas`   | 1 writer + 2 compactors                    | PASS: was [#181](https://github.com/microsoft/experiment-catalog/issues/181) and [#183](https://github.com/microsoft/experiment-catalog/issues/183), fixed by #191 |
-| `7_stale_owner`    | 2 compactors + recovery, 1 stall           | **RecoversWhenQuiescent violated**: [#192](https://github.com/microsoft/experiment-catalog/issues/192) |
-| `8_orphan_copy`    | 2 compactors + recovery, 1 stall           | **NoOrphanCopies violated**: [#193](https://github.com/microsoft/experiment-catalog/issues/193) |
+| `7_stale_owner`    | 2 compactors + recovery, 1 stall           | PASS: [#192](https://github.com/microsoft/experiment-catalog/issues/192), fixed by #194 |
+| `8_orphan_copy`    | 2 compactors + recovery, 1 stall           | PASS: [#193](https://github.com/microsoft/experiment-catalog/issues/193), fixed by #194 |
+| `9_skip_complete` | Mutation: restore the old recovery scan phase filter | `RecoversWhenQuiescent` violated |
+| `10_skip_sweep` | Mutation: disable orphan sweeping | `NoOrphanCopies` violated |
+| `11_completion` | Negative witness: assert a compaction never completes | `NeverCompletes` violated, demonstrating reachability |
 
-### 7: a stalled owner's late source lease bricks the experiment (#192)
+### Historical failure: late source lease (#192, fixed by #194)
 
 1. O1 holds the control lease, saves `LeaseIds=[L1]`, and sends `Acquire(L1)` on the source.
 2. O1 stalls for more than 60 s (or the request is delayed in flight). Its control lease expires.
@@ -64,41 +75,52 @@ Properties:
 4. O1's `Acquire(L1)` now lands on the unleased source and succeeds with an infinite lease.
 5. O1's next save fails on the control lease, so O1 exits without releasing the source.
 
-The source is now leased with L1 while the phase is `complete`. The recovery
+Before #194, the source was leased with L1 while the phase was `complete`. The recovery
 scan skips it (complete, no cleanup pending). Readers and writers get 409; a
 manual optimize starts a new state with `LeaseIds=[]` and cannot change the
 lease, so it returns Conflict. Because `GetExperimentsAsync` loads every
 experiment, the whole project listing also returns 409. Only breaking the lease
 by hand recovers it. A variant leaves phase `restored` with the same orphaned
-lease. Possible fixes: treat a locked source under phase `complete` (while
-holding the control lease) as orphaned and break it, keep the full lease
-history, or have the recovery scan check the source lease state.
+lease. The fix retains the full lease history, inspects completed sources,
+and scans completed journals. The current model 7 passes; mutation model 9
+restores the phase-filtered scan and still finds an availability failure.
 
-### 8: a stalled owner recreates a deleted recovery copy (#193)
+### Historical failure: late recovery copy (#193, fixed by #194)
 
 O1 picks recovery name R1 and stalls before `CreateAsync(R1)`. O2 takes over,
 retires R1, finishes, and cleanup deletes R1. O1's delayed create then succeeds
 (`IfNoneMatch=*` holds because R1 is gone), and its copy fails on the source
 ETag. R1 is no longer in the control blob, so nothing deletes it. This is a
-storage leak only: no data loss and no availability impact.
+storage leak only: no data loss and no availability impact. The fix puts new
+copies under the reserved prefix and sweeps them after journal recovery with an
+ETag condition and an unlocked-source check. Model 8 passes; mutation model 10
+disables the sweep and still finds an orphan.
 
 ## Fidelity notes and limits
 
-- Both counterexamples need a live owner to lose its 60 s control lease (a stall
-  over 60 s, or a request delayed in flight that long). The heartbeat renews every
-  20 s and cancels the run when renewal fails, but cancellation does not recall a
-  request already sent. These are rare, but the damage in model 7 is permanent.
+- The historical failures require a live owner to lose its 60 s ownership
+  lease. Renewal and cancellation cannot recall an already-sent request.
+- This is a bounded abstraction, not execution of the C# or a proof of all
+  production behavior. It models one experiment under global ownership, not
+  multi-project fairness, scheduler timing, or wall-clock recovery latency.
+- Local steps, initial existence/create checks, verification reads, lease-ID
+  iteration, and disposal are collapsed. Idle recovery scans are omitted;
+  useful scans are repeatable. Each scan models one orphan candidate; later
+  scans can collect further candidates. `RecoversWhenQuiescent` is a terminal
+  invariant, not a temporal proof that a scan eventually runs.
 - Records are modelled one per block; real `CopyAsync` batches into 4 MiB blocks,
-  which only removes interleavings. Hash and length verification is modelled as
-  content equality.
+  with copy progress abstracted to one record per append. Hash and length
+  verification is modelled as content equality.
 - The 409 that `GetExperimentsAsync` returns while any experiment is mid-compaction
   is availability by design and is not modelled.
 - Not modelled: an experiment whose header is already invalid. A manual optimize
   leaves it leased in `preparing`, but the experiment could not load anyway.
 - Lease IDs, control tokens, and recovery names come from a finite pool
-  (`MaxIds`). Recoverers stop starting when fewer than 3 IDs remain, so a
-  counterexample is never caused by the pool running out; read every trace before
-  believing it.
+  (`MaxIds`). The stalled-owner scenarios use 24 IDs (increased from 12 to
+    accommodate the retained history and extra recovery attempts).
+    `IdBudgetSufficient` fails if the pool could prevent a needed recovery in
+    those scenarios. Treat resource exhaustion as a model-bound failure, not a
+    production bug; read every trace.
 
 ## CI
 
@@ -109,7 +131,9 @@ It fails when:
    fail until their issue is fixed. If your change fixes one, update its entry to `PASS` in the same PR.
    If a passing model starts failing, your change introduced a regression.
 2. **The modelled C# changed.** `fingerprint.py` hashes the members listed in its
-   `MODELLED` table (whitespace-insensitive) and compares them with `code.fingerprint`.
+   `MODELLED` table (whitespace-insensitive, including all overloads) and compares
+   them with `code.fingerprint`. The whole ownership helper and the project
+   recovery scanner are covered.
 
 ### When CI fails
 
@@ -127,3 +151,10 @@ has the full procedure, the coverage record, and the sync commit. In short:
 
 If you add a model, add an `MC_<name>.cfg` and an `expected.txt` entry. If the
 model covers more C#, add it to `MODELLED` in `fingerprint.py`.
+
+Fingerprint mismatch signals **possible drift**, not proof of semantic drift.
+CI exits nonzero; the coding agent follows the maintenance skill, maps every
+covered change to the model, updates the model when semantics changed (or records
+a no-effect rationale), then refreshes the fingerprint and reruns `make formal`.
+The check never rewrites the specification automatically. Human review still
+checks the code-to-model correspondence.
