@@ -1,0 +1,7 @@
+# Installed by run.sh into .tools/venv with pip --require-hashes.
+# Hashes cover the Linux (CI) and macOS wheels.
+z3-solver==5.4.1.0 \
+    --hash=sha256:e680ce083683abca5d07c3e55c2f620ff9a29cb91c548eeeea27ae29e8060522 \
+    --hash=sha256:f056cb9714bb7c56ad7d25d86786b5a42c8a3c80e68b11f39af5f469b5366395 \
+    --hash=sha256:9518a4cb03f49a38d4b1895b80910a12e0b0d144300472b95562426657396e01 \
+    --hash=sha256:c9f20b69171ea0cf0d693b91bf6a13ec595a3aed107dd9d8c55e8e08b7125ebc
