@@ -99,6 +99,13 @@ results through the catalog API or Python client.
   building runtime custom aggregate groups. An explicit cross-project comparison
   target is the exception: target results are not filtered with the current
   project's tags, but are aggregated with its metric definitions.
+- Built-in aggregate-function inference is local to each result group and never
+  modifies metric definitions. `Experiment` owns the naming/value-shape rules.
+  `AggregateFunctionValidator` checks the filtered groups used by comparison and
+  meaningful-tag services before differences or win counts are calculated.
+  Conflicting functions for the same metric return HTTP 400 with the metric,
+  group names, and functions; comparison checks include per-ref groups.
+  Explicitly configured functions take precedence over inference.
 - The optional comparison target is a validated project/experiment/set triple
   in read-only API requests and the UI's encoded URL configuration. It does not
   modify stored baseline designations or statistics; overridden comparisons do
@@ -115,7 +122,12 @@ results through the catalog API or Python client.
   The UI removes mismatched, malformed, or legacy unscoped ref filters on URL
   load and navigation, without resetting other display options or tag filters.
 - Aggregate comparison metric DTOs can include response-only metadata fields
-  such as `unique_refs`, `wins`, and `ties`.
+  such as `aggregate_function`, `unique_refs`, `wins`, and `ties`.
+  Built-in reduced metrics expose their resolved `aggregate_function` on set,
+  per-ref, and iteration responses without modifying stored definitions or raw
+  metrics. The renderer uses it when no explicit function is configured.
+  Statistics eligibility uses the resolved per-ref functions on both sides,
+  requiring a consistent Average or AverageByRef function and honoring `no-p`.
 - Paired comparison charts consume `compare-by-ref` aggregates rather than
   re-aggregating raw iterations in the browser. The UI joins finite metric
   values by ref, computes equally weighted paired changes and deterministic
