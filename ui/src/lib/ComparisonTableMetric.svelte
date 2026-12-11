@@ -42,12 +42,13 @@
     showStatistics = true,
   }: Props = $props();
 
-  let isCount: boolean = $derived(
-    !!(definition && definition.aggregate_function === "Count")
+  let aggregateFunction = $derived(
+    definition?.aggregate_function && definition.aggregate_function !== "Default"
+      ? definition.aggregate_function
+      : result?.metrics?.[metric]?.aggregate_function
   );
-  let isCost: boolean = $derived(
-    !!(definition && definition.aggregate_function === "Cost")
-  );
+  let isCount: boolean = $derived(aggregateFunction === "Count");
+  let isCost: boolean = $derived(aggregateFunction === "Cost");
   let isAvg: boolean = $derived(!(isCount || isCost));
   let lowerIsBetter: boolean = $derived(
     !!(definition && definition.tags && definition.tags.includes("lower-is-better"))
