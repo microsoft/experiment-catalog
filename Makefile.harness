@@ -20,7 +20,7 @@ typecheck:
 
 check: lint typecheck
 
-ci: smoke check test
+ci: smoke check test formal
 
 formal:
 	@./formal/tla/blob-optimize/run.sh --check

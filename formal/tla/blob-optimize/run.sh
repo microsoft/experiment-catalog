@@ -23,11 +23,14 @@ if [[ ! -f "$JAR" ]]; then
   mv "$JAR.tmp" "$JAR"
 fi
 
+STATE_DIR="$(mktemp -d .tools/states.XXXXXX)"
+trap 'rm -rf "$STATE_DIR"' EXIT
+
 # TLC drops BlobOptimize_TTrace_* files next to the spec on violation; remove them.
 tlc() {
   local rc=0
   java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -workers auto -deadlock \
-    -metadir .tools/states -config "MC_$1.cfg" BlobOptimize.tla || rc=$?
+    -metadir "$STATE_DIR" -config "MC_$1.cfg" BlobOptimize.tla || rc=$?
   rm -f BlobOptimize_TTrace_*
   return "$rc"
 }
@@ -47,15 +50,16 @@ result_of() {
 }
 
 if [[ "${1:-}" == "--check" ]]; then
+  python3 -m unittest discover -s . -p 'test_fingerprint.py'
   failures=0
-  printf "%-20s %-20s %-20s\n" MODEL EXPECTED ACTUAL
+  printf "%-18s %-22s %-22s\n" MODEL EXPECTED ACTUAL
   while read -r name expected _; do
     [[ -z "$name" || "$name" == \#* ]] && continue
     [[ -f "MC_$name.cfg" ]] || { echo "missing MC_$name.cfg" >&2; failures=$((failures + 1)); continue; }
     actual="$(result_of "$name")"
     mark="ok"
     if [[ "$actual" != "$expected" ]]; then mark="MISMATCH"; failures=$((failures + 1)); fi
-    printf "%-20s %-20s %-20s %s\n" "$name" "$expected" "$actual" "$mark"
+    printf "%-18s %-22s %-22s %s\n" "$name" "$expected" "$actual" "$mark"
   done < expected.txt
   for cfg in MC_*.cfg; do
     name="${cfg#MC_}"; name="${name%.cfg}"
@@ -66,7 +70,8 @@ if [[ "${1:-}" == "--check" ]]; then
   if ! python3 fingerprint.py --check; then failures=$((failures + 1)); fi
   if [[ "$failures" -gt 0 ]]; then
     echo
-    echo "TLA+ check failed. See formal/tla/blob-optimize/README.md (\"When CI fails\")."
+    echo "TLA+ check failed. The model must be brought back in line with the code before merge."
+    echo "Follow .agents/skills/blob-compaction-tla/SKILL.md (\"When the check fails\")."
     exit 1
   fi
   echo "TLA+ check passed."

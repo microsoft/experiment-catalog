@@ -19,10 +19,19 @@ FINGERPRINT = HERE / "code.fingerprint"
 
 # (file, member name or None for the whole file)
 MODELLED = [
+    ("catalog/services/AppendBlobCompaction.cs", None),
+    ("catalog/services/BlobCompactionOwnership.cs", None),
     ("catalog/services/AzureBlobStorageService.cs", "GetExperimentsAsync"),
+    ("catalog/services/AzureBlobStorageService.cs", "AddExperimentAsync"),
+    ("catalog/services/AzureBlobStorageService.cs", "SetExperimentDisplayAsync"),
+    ("catalog/services/AzureBlobStorageService.cs", "SetBaselineForExperiment"),
     ("catalog/services/AzureBlobStorageService.cs", "AddStorageRecord"),
-    ("catalog/services/AzureBlobStorageService.cs", "CopyAsync"),
+    ("catalog/services/AzureBlobStorageService.cs", "AppendRecordAsync"),
+    ("catalog/services/AzureBlobStorageService.cs", "LoadExperimentAsync"),
     ("catalog/services/AzureBlobStorageService.cs", "OptimizeExperimentAsync"),
+    ("catalog/services/AzureBlobStorageService.cs", "DownloadExperimentAsync"),
+    ("catalog/services/AzureBlobStorageService.cs", "RecoverCompactionsAsync"),
+    ("catalog/services/AzureBlobStorageService.cs", "RecoverProjectCompactionsAsync"),
     ("catalog/services/AzureBlobStorageService.cs", "OptimizeAsync"),
     ("catalog/services/AzureBlobStorageMaintenanceService.cs", None),
     ("catalog/services/MaintenanceLock.cs", None),
@@ -30,13 +39,8 @@ MODELLED = [
 ]
 
 
-def member_body(source: str, name: str, path: str) -> str:
-    sig = re.compile(r"^[ \t]*(?:\[[^\n]*\]\s*)*(?:public|private|protected|internal)[^\n;=]*\b" + re.escape(name) + r"\s*\(", re.M)
-    matches = list(sig.finditer(source))
-    if len(matches) != 1:
-        sys.exit(f"{path}: expected exactly one declaration of {name}, found {len(matches)}")
-    start = matches[0].start()
-    i = source.index("{", matches[0].end())
+def _extract_member(source: str, start: int, open_search_start: int, name: str, path: str) -> str:
+    i = source.index("{", open_search_start)
     depth, n = 0, len(source)
     while i < n:
         c = source[i]
@@ -59,6 +63,15 @@ def member_body(source: str, name: str, path: str) -> str:
                 return source[start : i + 1]
         i += 1
     sys.exit(f"{path}: unbalanced braces in {name}")
+
+
+def member_body(source: str, name: str, path: str) -> str:
+    sig = re.compile(r"^[ \t]*(?:\[[^\n]*\]\s*)*(?:public|private|protected|internal)[^\n;=]*\b" + re.escape(name) + r"\s*\(", re.M)
+    matches = list(sig.finditer(source))
+    if not matches:
+        sys.exit(f"{path}: expected at least one declaration of {name}, found 0")
+    bodies = [_extract_member(source, m.start(), m.end(), name, path) for m in matches]
+    return "\n\n".join(bodies)
 
 
 def compute() -> dict[str, str]:
@@ -101,8 +114,8 @@ def main() -> int:
         print("Modelled code changed since BlobOptimize.tla was last reviewed:")
         for k in changed:
             print(f"  - {k}")
-        print("Update the model if the protocol changed, then run:")
-        print("  python3 formal/tla/blob-optimize/fingerprint.py --update")
+        print("Bring BlobOptimize.tla back in line with the code before refreshing the")
+        print("fingerprint: follow .agents/skills/blob-compaction-tla/SKILL.md.")
         return 1
     print(render(hashes), end="")
     return 0
