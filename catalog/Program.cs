@@ -69,7 +69,7 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<CalculateStatistic
 builder.Services
     .AddMcpServer()
     .WithHttpTransport()
-    .WithToolsFromAssembly()
+    .WithCatalogTools()
     .WithRequestFilters(filters => filters.AddCallToolFilter(McpToolExceptionFilter.Create()));
 
 // add controllers with OpenAPI
