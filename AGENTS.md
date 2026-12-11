@@ -70,8 +70,9 @@ Run from repository root:
 - Run `make ci` before pushing large refactors.
 - Treat lint/type failures as blocking.
 - Treat `make formal` failures as blocking. A TLA+ result or fingerprint mismatch means the
-  model no longer describes the code: follow the `blob-compaction-tla` skill to update the
-  model, never only the fingerprint or `expected.txt`.
+  model no longer describes the code: follow the model's skill (`blob-compaction-tla` for
+  `formal/tla/blob-optimize`, `reduce-filter-tla` for `formal/tla/reduce-filter`) to update
+  the model, never only the fingerprint or `expected.txt`.
 
 ## Entropy Management
 

@@ -145,5 +145,8 @@ fails when:
   model to match. Then run `python3 fingerprint.py --update` and commit
   `code.fingerprint`. In the PR description, say whether the model needed changes.
 
+The step-by-step drift procedure for coding agents is in
+`.agents/skills/reduce-filter-tla/SKILL.md`.
+
 To add a model, create an `MC_<name>.cfg` with a `\* MODULE <Name>` first line and
 add an entry to `expected.txt`.
