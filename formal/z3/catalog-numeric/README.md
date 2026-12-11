@@ -60,7 +60,7 @@ that bug with it. It stays in the suite and must keep reporting
 
 ## CI
 
-The `Harness CI` workflow runs `make formal`, which calls `./run.sh --check`. It fails when:
+The `Harness CI` workflow runs `make ci`, which includes `make formal` and calls `./run.sh --check`. It fails when:
 
 1. **A check's result differs from `expected.txt`.** If a `PASS` check starts
    reporting `COUNTEREXAMPLE`, the change reintroduced a direction bug.
