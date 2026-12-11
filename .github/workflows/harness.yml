@@ -32,6 +32,3 @@ jobs:
 
       - name: Run harness pipeline
         run: make ci
-
-      - name: Model-check TLA+ specs and Z3 models
-        run: make formal

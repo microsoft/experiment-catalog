@@ -89,7 +89,7 @@ is strong enough to catch the original bug.
 
 ## CI
 
-The `Harness CI` workflow runs `make formal`, which calls `./run.sh --check`. It fails when:
+The `Harness CI` workflow runs `make ci`, which includes `make formal` and calls `./run.sh --check`. It fails when:
 
 1. **A check's result differs from `expected.txt`.** If a `PASS` check starts
    reporting `COUNTEREXAMPLE`, the change reintroduced a direction bug.
@@ -101,14 +101,18 @@ The `Harness CI` workflow runs `make formal`, which calls `./run.sh --check`. It
 
 - Result mismatch: run `./run.sh <check>` to see the witness. Fix the code, or
   update `model.py` and `expected.txt` if the semantics intentionally changed.
-- Fingerprint mismatch: check whether the change affects the arithmetic
-  (normalization, the percent-change formula, config validation, or the
-  confidence-interval indices). If it does, update `model.py` and
-  `expected.txt` to match first. Then run `python3 fingerprint.py --update`,
-  re-run `./run.sh --check`, and commit `code.fingerprint`. Refresh the
-  fingerprint alone only when the change cannot affect the modelled
-  arithmetic (for example a rename or comment), and say why in the PR
-  description.
+- Fingerprint mismatch: a conservative signal, not proof the arithmetic
+  changed. Check whether the change affects normalization, the percent-change
+  formula, config validation, or the confidence-interval indices. If it does,
+  update `model.py` and `expected.txt` to match first. Then run
+  `python3 fingerprint.py --update`, rerun `./run.sh --check`, and commit
+  `code.fingerprint`. Refresh the fingerprint alone only when the change cannot
+  affect the modelled arithmetic (for example a rename or comment), and say
+  why in the PR description.
+
+The agent skill
+[`catalog-numeric-z3`](../../../.agents/skills/catalog-numeric-z3/SKILL.md)
+walks through these steps.
 
 To add a check, add a `check_<name>` function to `CHECKS` in `model.py` and an
 `expected.txt` entry. If it covers more code, add it to `MODELLED` in

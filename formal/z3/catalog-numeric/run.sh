@@ -34,7 +34,7 @@ if [[ "${1:-}" == "--check" ]]; then
   if ! python3 fingerprint.py --check; then failures=$((failures + 1)); fi
   if [[ "$failures" -gt 0 ]]; then
     echo
-    echo "Z3 check failed. See formal/z3/catalog-numeric/README.md (\"When CI fails\")."
+    echo "Z3 check failed. Follow .agents/skills/catalog-numeric-z3/SKILL.md (\"When the check fails\")."
     exit 1
   fi
   echo "Z3 check passed."

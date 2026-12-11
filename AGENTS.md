@@ -11,15 +11,15 @@
 
 Run from repository root:
 
-| Goal                    | Command         |
-| ----------------------- | --------------- |
-| Dev environment setup   | `make setup`    |
-| Fast sanity check       | `make smoke`    |
-| Static checks           | `make check`    |
-| Full test suite         | `make test`     |
-| Security scanning       | `make security` |
-| CI-equivalent local run | `make ci`       |
-| TLA+ and Z3 checks      | `make formal`   |
+| Goal                    | Command                           |
+| ----------------------- | --------------------------------- |
+| Dev environment setup   | `make setup`                      |
+| Fast sanity check       | `make smoke`                      |
+| Static checks           | `make check`                      |
+| Full test suite         | `make test`                       |
+| Security scanning       | `make security`                   |
+| CI-equivalent local run | `make ci`                         |
+| TLA+ and Z3 checks      | `make formal` (part of `make ci`) |
 
 ## Constraints And Guardrails
 
@@ -69,6 +69,10 @@ Run from repository root:
 - Run `make check` before `make test`.
 - Run `make ci` before pushing large refactors.
 - Treat lint/type failures as blocking.
+- Treat `make formal` failures as blocking. A TLA+ result or fingerprint mismatch means the
+  model no longer describes the code: follow the `blob-compaction-tla` skill to update the
+  model, never only the fingerprint or `expected.txt`. For a Z3 mismatch, follow the
+  `catalog-numeric-z3` skill the same way.
 
 ## Entropy Management
 
