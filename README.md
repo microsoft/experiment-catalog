@@ -80,7 +80,10 @@ The application consists of several main components:
 ### Filtering Capabilities
 
 - Use the metrics filter to show or hide specific metrics in comparison views
-- Use the tags filter to select ground truths by tags extracted from source data
+- Use the tags filter to select ground truths by tags extracted from source data.
+  Exclude-only tag filters keep set-level metrics without a reference, because
+  no excluded tag can match them. Include tag filters remove those metrics.
+  An explicit **Ref Filter** still removes results without a reference.
 - Use **Ref Filter** (below **Tag Impact**) to select a set and metric, then
   **apply** to compare only refs with that metric in that set. This makes partial
   runs comparable: tag filters can narrow this boundary but never expand it.

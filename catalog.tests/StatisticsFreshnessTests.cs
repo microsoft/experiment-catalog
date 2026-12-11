@@ -86,13 +86,70 @@ public class StatisticsFreshnessTests
     }
 
     [Theory]
+    [InlineData(null, null, "experiment", "baseline")]
+    [InlineData("candidate", null, "experiment", "candidate")]
+    [InlineData(":project", null, "project-baseline", "project-last")]
+    [InlineData(":PROJECT", "project-first", "project-baseline", "project-first")]
+    public async Task QueuedRequest_RestoresLegacyStatisticsUsingComparisonBaseline(
+        string? experimentBaseline,
+        string? projectBaselineSet,
+        string expectedBaselineExperiment,
+        string expectedBaselineSet)
+    {
+        var fixture = await CreateFixtureAsync();
+        fixture.Experiment.Baseline = experimentBaseline;
+        fixture.Experiment.Modified = DateTimeOffset.UtcNow.AddMinutes(-fixture.Config.MINUTES_TO_BE_RECENT - 1);
+        fixture.Storage.ProjectBaseline = new Experiment
+        {
+            Name = "project-baseline",
+            Hypothesis = "baseline selection",
+            Baseline = projectBaselineSet,
+            Results =
+            [
+                new Result { Set = "project-first", Ref = "a", Metrics = new() { ["score"] = new() { Value = 1 } } },
+                new Result { Set = "project-first", Ref = "b", Metrics = new() { ["score"] = new() { Value = 1 } } },
+                new Result { Set = "project-last", Ref = "a", Metrics = new() { ["score"] = new() { Value = 2 } } },
+                new Result { Set = "project-last", Ref = "b", Metrics = new() { ["score"] = new() { Value = 2 } } },
+            ],
+        };
+        ApplyChange(fixture, "legacy");
+        var expectedSets = fixture.Experiment.Sets
+            .Where(set => expectedBaselineExperiment != fixture.Experiment.Name || set != expectedBaselineSet)
+            .ToArray();
+
+        await ProcessRequestAsync(fixture.Calculator);
+
+        var comparison = await fixture.Reader.CompareAsync("current", "experiment");
+        Assert.Equal(expectedBaselineExperiment, comparison.ExperimentBaseline!.Experiment);
+        Assert.Equal(expectedBaselineSet, comparison.ExperimentBaseline.Set);
+        Assert.Equal(expectedSets.Length, fixture.Storage.WrittenStatistics.Count);
+        foreach (var set in expectedSets)
+        {
+            var statistics = Assert.Single(fixture.Storage.WrittenStatistics, x => x.Set == set);
+            Assert.Equal(expectedBaselineExperiment, statistics.BaselineExperiment);
+            Assert.Equal(expectedBaselineSet, statistics.BaselineSet);
+            var stored = statistics.Metrics!["score"];
+            var displayed = comparison.Sets!.Single(x => x.Set == set).Result!.Metrics!["score"];
+            Assert.NotNull(displayed.PValue);
+            Assert.NotNull(displayed.CILower);
+            Assert.NotNull(displayed.CIUpper);
+            Assert.Equal(stored.PValue, displayed.PValue);
+            Assert.Equal(stored.CILower, displayed.CILower);
+            Assert.Equal(stored.CIUpper, displayed.CIUpper);
+        }
+
+        await ProcessRequestAsync(fixture.Calculator);
+        Assert.Equal(expectedSets.Length, fixture.Storage.WrittenStatistics.Count);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Calculation_ReusesRawDefinitionFingerprintAcrossSets(bool periodicScan)
     {
         var fixture = await CreateFixtureAsync();
-        fixture.Storage.Metrics.Single(x => x.Name == "score").AggregateFunction = AggregateFunctions.Default;
-        fixture.Storage.Metrics.Remove(fixture.Storage.Metrics.Single(x => x.Name == "other"));
+        fixture.Storage.MetricDefinitions.Single(x => x.Name == "score").AggregateFunction = AggregateFunctions.Default;
+        fixture.Storage.MetricDefinitions.Remove(fixture.Storage.MetricDefinitions.Single(x => x.Name == "other"));
         fixture.Experiment.Results!.AddRange(
             fixture.Experiment.Results.Where(x => x.Set == "candidate")
                 .Select(x => new Result { Set = "second-candidate", Ref = x.Ref, Metrics = x.Metrics }).ToList());
@@ -117,8 +174,8 @@ public class StatisticsFreshnessTests
     public async Task UnchangedDefinitions_ReorderingAndDisplayEditsPreserveStatistics()
     {
         var fixture = await CreateFixtureAsync();
-        fixture.Storage.Metrics = fixture.Storage.Metrics.Reverse().ToList();
-        var score = fixture.Storage.Metrics.Single(x => x.Name == "score");
+        fixture.Storage.MetricDefinitions.Reverse();
+        var score = fixture.Storage.MetricDefinitions.Single(x => x.Name == "score");
         score.Description = "Updated description";
         score.Min = -10;
         score.Max = 20;
@@ -154,7 +211,7 @@ public class StatisticsFreshnessTests
         var reader = ComparisonOverrideTests.CreateService(out var storage, config: config);
         if (change != "new-definition")
         {
-            storage.Metrics.Add(new MetricDefinition
+            storage.MetricDefinitions.Add(new MetricDefinition
             {
                 Name = "other",
                 AggregateFunction = change == "remove-no-p" ? AggregateFunctions.Average : AggregateFunctions.Count,
@@ -181,7 +238,7 @@ public class StatisticsFreshnessTests
 
     private static void ApplyChange(Fixture fixture, string change)
     {
-        var score = fixture.Storage.Metrics.Single(x => x.Name == "score");
+        var score = fixture.Storage.MetricDefinitions.Single(x => x.Name == "score");
         switch (change)
         {
             case "aggregate":
@@ -191,16 +248,16 @@ public class StatisticsFreshnessTests
                 score.Tags = ["no-p"];
                 break;
             case "new-definition":
-                fixture.Storage.Metrics.Add(new MetricDefinition { Name = "other", AggregateFunction = AggregateFunctions.Average });
+                fixture.Storage.MetricDefinitions.Add(new MetricDefinition { Name = "other", AggregateFunction = AggregateFunctions.Average });
                 break;
             case "newly-eligible":
-                fixture.Storage.Metrics.Single(x => x.Name == "other").AggregateFunction = AggregateFunctions.Average;
+                fixture.Storage.MetricDefinitions.Single(x => x.Name == "other").AggregateFunction = AggregateFunctions.Average;
                 break;
             case "remove-no-p":
-                fixture.Storage.Metrics.Single(x => x.Name == "other").Tags = [];
+                fixture.Storage.MetricDefinitions.Single(x => x.Name == "other").Tags = [];
                 break;
             case "rename":
-                fixture.Storage.Metrics.Single(x => x.Name == "other").Name = "renamed";
+                fixture.Storage.MetricDefinitions.Single(x => x.Name == "other").Name = "renamed";
                 break;
             case "min-iterations":
                 fixture.Config.MIN_ITERATIONS_TO_CALC_PVALUES = 5;
