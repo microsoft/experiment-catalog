@@ -1,0 +1,13 @@
+# Expected TLC result per model: PASS, or the name of the invariant TLC reports
+# as violated. Models that fail on purpose say why in the last column.
+#
+# model                                 expected                   note
+reduce_0_homogeneous                    PASS
+reduce_1_mixed_shapes                   PASS                       #184, fixed by #195
+reduce_2_explicit_definitions           PASS
+reduce_3_validator_fires                NeverRejected              non-vacuity: validator rejects mixed shapes
+reduce_4_legacy_writeback               OrderIndependent           mutation: pre-#195 write-back (#184)
+filter_0_contracts                      PASS                       #185 fixed by #196, #186 fixed by #197
+filter_1_legacy_excluded_annotation     ExcludedRefRemoved         mutation: pre-#196 predicate (#185)
+filter_2_legacy_included_annotation     IncludeOnlyTagged          mutation: pre-#196 predicate (#185)
+filter_3_legacy_exclude_drops_unref     ExcludeOnlyRemovesTagged   mutation: pre-#197 predicate (#186)

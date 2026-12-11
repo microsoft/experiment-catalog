@@ -1,4 +1,4 @@
-.PHONY: setup smoke test lint typecheck check security ci dependency-inventory branch-protection-sync
+.PHONY: setup smoke test lint typecheck check security ci formal dependency-inventory branch-protection-sync
 
 setup:
 	@./scripts/harness/setup.sh
@@ -20,7 +20,11 @@ typecheck:
 
 check: lint typecheck
 
-ci: smoke check test
+ci: smoke check test formal
+
+formal:
+	@./formal/tla/blob-optimize/run.sh --check
+	@./formal/tla/reduce-filter/run.sh --check
 
 dependency-inventory:
 	@./scripts/compliance/export_dependency_inventory.sh
