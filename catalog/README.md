@@ -20,7 +20,7 @@ To configure the solution, you must provide the following environment variables.
 
 - **AZURE_STORAGE_ACCOUNT_CONNSTRING** [CONDITIONAL]: The connection string for the Azure Storage account. Either this or **AZURE_STORAGE_ACCOUNT_NAME** must be set.
 
-- **CONCURRENCY** [DEFAULT: 4]: The number of concurrent threads that can be used for processing requests (such as loading experiments).
+- **CONCURRENCY** [DEFAULT: 4]: The maximum number of concurrent item loads per experiment-listing or tag-loading call. Each call has its own limit; this is not a service-wide cap on blob requests.
 
 - **REQUIRED_BLOCK_SIZE_IN_KB_FOR_OPTIMIZE** [DEFAULT: 1024]: In order to improve performance, the catalog will compact smaller blocks in an experiment file into larger blocks. If the average of the block size is smaller than this threshold in KB, then the catalog will optimize the file. In other words, by default if the average block size is less than 1MB, then the catalog will optimize the file.
 

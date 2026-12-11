@@ -18,13 +18,15 @@ namespace Catalog;
 public class AzureBlobSupportDocsService(
     IConfigFactory<IConfig> configFactory,
     DefaultAzureCredential defaultAzureCredential,
-    ConcurrencyService concurrencyService,
-    ILogger<AzureBlobStorageService> logger) : ISupportDocsService
+    ILogger<AzureBlobStorageService> logger) : ISupportDocsService, IDisposable
 {
     private BlobServiceClient? blobServiceClient;
+    private readonly SemaphoreSlim connectLock = new(1, 1);
 
     private async Task<BlobServiceClient> GetBlobServiceClientAsync(CancellationToken cancellationToken = default)
     {
+        if (this.blobServiceClient is not null) return this.blobServiceClient;
+
         // get configuration
         var config = await configFactory.GetAsync(cancellationToken);
 
@@ -52,17 +54,22 @@ public class AzureBlobSupportDocsService(
 
     private async Task<BlobServiceClient> ConnectAsync(CancellationToken cancellationToken = default)
     {
-        var connectLock = await concurrencyService.GetConnectLock(cancellationToken);
+        await connectLock.WaitAsync(cancellationToken);
         try
         {
-            await connectLock.WaitAsync(cancellationToken);
-            var client = await GetBlobServiceClientAsync();
+            var client = await GetBlobServiceClientAsync(cancellationToken);
             return client;
         }
         finally
         {
             connectLock.Release();
         }
+    }
+
+    public void Dispose()
+    {
+        connectLock.Dispose();
+        GC.SuppressFinalize(this);
     }
 
     public async Task<byte[]> GetSupportingDocumentAsync(string url, CancellationToken cancellationToken = default)
