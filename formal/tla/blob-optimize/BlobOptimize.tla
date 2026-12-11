@@ -1,23 +1,25 @@
 ---------------------------- MODULE BlobOptimize ----------------------------
 (***************************************************************************)
 (* Model of lease-protected, recoverable append-blob compaction           *)
-(* (catalog/services/AppendBlobCompaction.cs, introduced by #191) racing   *)
+(* (AppendBlobCompaction.cs and BlobCompactionOwnership.cs, #191/#194)    *)
 (* with writers and readers in AzureBlobStorageService.cs.                 *)
 (*                                                                         *)
-(* Each action is ONE Azure Storage call, which is atomic server-side.     *)
+(* Storage calls are atomic server-side; renew and conditional save are   *)
+(* separate steps, so a lease may expire between them. Local computation *)
+(* and some read-only checks are collapsed (see README).                 *)
 (*                                                                         *)
 (*   src = "<exp>.jsonl"                         (the experiment)          *)
 (*   ctl = ".compaction/<exp>-compaction.json"   (durable phase + leases)  *)
-(*   rb  = "<exp>-optimizing-<guid>.jsonl"       (recovery copies)         *)
+(*   rb  = ".compaction/<exp>-optimizing-<guid>.jsonl" (recovery copies)    *)
 (*                                                                         *)
 (* Compactor = RunAsync(recoveryOnly: false): manual PUT /optimize or the  *)
 (*             background optimize, on any number of replicas.             *)
 (* Recoverer = RecoverCompactionsAsync -> RunAsync(recoveryOnly: true),    *)
 (*             run by every maintenance loop on every replica.             *)
-(* Abort     = an exception (the finally block releases the control lease) *)
+(* Abort     = an exception (DisposeAsync releases the global lease)      *)
 (*             or a crash (it does not). Either can follow a successful    *)
 (*             call, so lost responses are covered.                        *)
-(* Expire    = the 60 s control lease expires. With an idle (crashed)      *)
+(* Expire    = the 60 s global ownership lease expires. With a crashed    *)
 (*             holder this is just time passing. With a holder that is     *)
 (*             still running it models a stalled owner (GC pause, VM       *)
 (*             freeze, delayed request) and is bounded by MaxStale.        *)
@@ -44,12 +46,12 @@ Ids      == 1..MaxIds
 Procs    == Compactors \cup Recoverers
 
 NewState(ph) == [phase |-> ph, lids |-> <<>>, rec |-> None, retired |-> {},
-                 etag |-> 0, snap |-> <<>>]
+                 etag |-> 0, snap |-> <<>>, cver |-> 0]
 
 VARIABLES
     src,      \* [ex, data, lease, ver]  ver models the ETag
     rb,       \* [Ids -> [ex, data, ver]]
-    ctl,      \* [ex, owner, st]  owner = control-lease token or None
+    ctl,      \* [ex, owner, st, ver]; owner abstracts the GLOBAL ownership blob
     nextId,   \* next fresh ID
     pc,       \* compactor program counter
     tok,      \* control-lease token of the current run
@@ -61,25 +63,32 @@ VARIABLES
     idx,      \* copy position
     after,    \* "pre" or "post": which CleanupAsync call is running
     runs, aborts, stales,
-    wpc, acked, rdpc, rseen, badRead
+    wpc, acked, rdpc, rseen, badRead,
+    renewed   \* EnsureHeldAsync succeeded; the next request can still land late
 
 storage  == <<src, rb, ctl, nextId>>
 locals   == <<tok, st, lid, nxt, prev, sv, idx, after>>
 counters == <<runs, aborts, stales>>
 clients  == <<wpc, acked, rdpc, rseen, badRead>>
-vars     == <<storage, pc, locals, counters, clients>>
+vars     == <<storage, pc, locals, counters, clients, renewed>>
 
 Range(s)   == { s[i] : i \in 1..Len(s) }
 Loadable   == src.ex /\ Len(src.data) > 0 /\ Head(src.data) = Header
 IdsLeft(k) == nextId + k - 1 <= MaxIds
-RecoveryNeeded ==
+LegacyRecoveryNeeded ==
     ctl.ex /\ (ctl.st.phase # "complete" \/ ctl.st.rec # None \/ ctl.st.retired # {})
+
+SweepEnabled == TRUE
+Disabled == FALSE
+RecoveryNeeded ==
+    LegacyRecoveryNeeded \/ (ctl.ex /\ src.lease # None)
+      \/ (SweepEnabled /\ \E n \in Ids : rb[n].ex)
 
 -----------------------------------------------------------------------------
 Init ==
     /\ src     = [ex |-> TRUE, data |-> <<Header>> \o InitData, lease |-> None, ver |-> 1]
     /\ rb      = [n \in Ids |-> [ex |-> FALSE, data |-> <<>>, ver |-> 0]]
-    /\ ctl     = [ex |-> FALSE, owner |-> None, st |-> NewState("complete")]
+    /\ ctl     = [ex |-> FALSE, owner |-> None, st |-> NewState("complete"), ver |-> 0]
     /\ nextId  = 1
     /\ pc      = [p \in Procs |-> "idle"]
     /\ tok     = [p \in Procs |-> None]
@@ -98,6 +107,7 @@ Init ==
     /\ rdpc    = [r \in Readers |-> "ensure"]
     /\ rseen   = [r \in Readers |-> {}]
     /\ badRead = FALSE
+    /\ renewed = [p \in Procs |-> FALSE]
 
 -----------------------------------------------------------------------------
 (* Compactor helpers                                                       *)
@@ -106,26 +116,42 @@ Goto(p, l)  == pc' = [pc EXCEPT ![p] = l]
 Owns(p)     == tok[p] # None /\ ctl.owner = tok[p]
 SetSt(p, s) == st' = [st EXCEPT ![p] = s]
 
-\* Exception path: the finally block releases the control lease if still held.
+\* DisposeAsync releases global ownership if this process still owns it.
 Finish(p) ==
     /\ Goto(p, "idle")
     /\ ctl' = IF Owns(p) THEN [ctl EXCEPT !.owner = None] ELSE ctl
 
-\* SaveAsync: Put Blob conditioned on the control lease.
+\* SaveAsync: after a separate EnsureHeldAsync, Put Blob with IfMatch=State.ETag.
+\* cver represents response metadata (State.ETag), not serialized state.
 Save(p, s, next) ==
-    /\ SetSt(p, s)
-    /\ IF Owns(p)
-         THEN /\ ctl' = [ctl EXCEPT !.st = s]
+    /\ renewed[p]
+    /\ IF s.cver = ctl.ver
+         THEN /\ SetSt(p, [s EXCEPT !.cver = ctl.ver + 1])
+              /\ ctl' = [ctl EXCEPT !.st = [s EXCEPT !.cver = ctl.ver + 1],
+                                    !.ver = @ + 1]
               /\ Goto(p, next)
-         ELSE /\ Goto(p, "idle")   \* 412 lease mismatch -> 409
-              /\ UNCHANGED ctl
+         ELSE /\ SetSt(p, s)
+              /\ IF pc[p] = "cl_save"
+                   THEN Goto(p, "cl_done") /\ UNCHANGED ctl
+                   ELSE Finish(p)
 
 AfterFence(ph) ==
-    CASE ph = "restored"  -> "rs_release"
+    CASE ph \in {"restored", "complete"} -> "rs_release"
       [] ph = "preparing" -> "p_props"
       [] OTHER            -> "r_verify"
 
 KeepAll == UNCHANGED <<counters, clients>>
+
+\* BlobCompactionOwnership.EnsureHeldAsync: renew the global ownership lease.
+\* Keep this separate from Save/Delete: expiry and another owner can interleave.
+RenewForSave(p) ==
+    /\ pc[p] \in {"ensure_ctl", "cl_done", "cl_save", "f_save1", "f_save2",
+                     "p_name", "p_save", "r_save", "r_save2", "c_save", "orphan_delete"}
+    /\ ~renewed[p]
+    /\ IF Owns(p)
+         THEN renewed' = [renewed EXCEPT ![p] = TRUE] /\ UNCHANGED <<ctl, pc>>
+         ELSE renewed' = [renewed EXCEPT ![p] = FALSE] /\ Finish(p)
+    /\ UNCHANGED <<src, rb, nextId, locals>> /\ KeepAll
 
 -----------------------------------------------------------------------------
 (* RunAsync                                                                *)
@@ -135,30 +161,33 @@ Start(p) ==
     /\ p \in Compactors
     /\ runs[p] < MaxRuns
     /\ runs' = [runs EXCEPT ![p] = @ + 1]
-    /\ Goto(p, "ensure_ctl")
+    /\ Goto(p, "acquire")
     /\ UNCHANGED <<storage, locals, aborts, stales, clients>>
 
-\* RecoverCompactionsAsync: control blob is not complete or has cleanup pending.
+\* Recovery visits every control blob, including complete, then sweeps orphans.
+\* Start only useful scans; idle scans have no effect on the checked properties.
 RecStart(p) ==
     /\ pc[p] = "idle"
     /\ p \in Recoverers
     /\ RecoveryNeeded
     /\ IdsLeft(3)
-    /\ Goto(p, "ensure_ctl")
+    /\ Goto(p, "acquire")
     /\ UNCHANGED <<storage, locals, counters, clients>>
 
 \* control.ExistsAsync, source.ExistsAsync, SaveAsync(IfNoneMatch=*)
 EnsureCtl(p) ==
     /\ pc[p] = "ensure_ctl"
     /\ IF ctl.ex
-         THEN Goto(p, "acquire") /\ UNCHANGED ctl
+         THEN Goto(p, "read") /\ UNCHANGED ctl
          ELSE IF p \in Recoverers \/ ~src.ex
-           THEN Goto(p, "idle") /\ UNCHANGED ctl
-           ELSE /\ ctl' = [ex |-> TRUE, owner |-> None, st |-> NewState("complete")]
-                /\ Goto(p, "acquire")
+           THEN Finish(p)
+           ELSE /\ renewed[p]
+                /\ ctl' = [ctl EXCEPT !.ex = TRUE, !.ver = 1,
+                                      !.st = [NewState("complete") EXCEPT !.cver = 1]]
+                /\ Goto(p, "read")
     /\ UNCHANGED <<src, rb, nextId, locals>> /\ KeepAll
 
-\* owner.AcquireAsync(60 s)
+\* BlobCompactionOwnership.AcquireAsync: global lease.AcquireAsync(60 s).
 Acquire(p) ==
     /\ pc[p] = "acquire"
     /\ IdsLeft(1)
@@ -166,20 +195,20 @@ Acquire(p) ==
          THEN /\ tok' = [tok EXCEPT ![p] = nextId]
               /\ ctl' = [ctl EXCEPT !.owner = nextId]
               /\ nextId' = nextId + 1
-              /\ Goto(p, "read")
+              /\ Goto(p, "ensure_ctl")
          ELSE /\ Goto(p, "idle")
               /\ UNCHANGED <<tok, ctl, nextId>>
     /\ UNCHANGED <<src, rb, st, lid, nxt, prev, sv, idx, after>> /\ KeepAll
 
-\* control.DownloadContentAsync(LeaseId)
+\* control.DownloadContentAsync, including its response ETag.
 Read(p) ==
     /\ pc[p] = "read"
-    /\ IF ~Owns(p)
+    /\ IF ~ctl.ex
          THEN Finish(p) /\ UNCHANGED <<st, after>>
          ELSE /\ SetSt(p, ctl.st)
               /\ UNCHANGED ctl
               /\ CASE ctl.st.phase = "complete" ->
-                        after' = [after EXCEPT ![p] = "pre"] /\ Goto(p, "cl_rec")
+                        after' = [after EXCEPT ![p] = "pre"] /\ Goto(p, "rs_props")
                    [] ctl.st.phase = "restored" ->
                         UNCHANGED after /\ Goto(p, "rs_props")
                    [] OTHER ->
@@ -214,22 +243,25 @@ ClRet(p) ==
 
 ClSave(p) ==
     /\ pc[p] = "cl_save"
-    /\ ctl' = IF Owns(p) THEN [ctl EXCEPT !.st = st[p]] ELSE ctl
-    /\ Goto(p, "cl_done")
-    /\ UNCHANGED <<src, rb, nextId, locals>> /\ KeepAll
+    /\ Save(p, st[p], "cl_done")
+    /\ UNCHANGED <<src, rb, nextId, tok, lid, nxt, prev, sv, idx, after>> /\ KeepAll
 
 \* Complete branch: return, or start a new compaction (new State{Preparing}).
 ClDone(p) ==
     /\ pc[p] = "cl_done"
-    /\ IF after[p] = "post" \/ p \in Recoverers \/ st[p].rec # None \/ st[p].retired # {}
+    /\ IF p \in Recoverers /\ SweepEnabled
+         THEN Goto(p, "orphan_list") /\ UNCHANGED <<ctl, st>>
+       ELSE IF after[p] = "post" \/ p \in Recoverers \/ st[p].rec # None \/ st[p].retired # {}
          THEN Finish(p) /\ UNCHANGED st
-         ELSE Save(p, NewState("preparing"), "f_save1")
+         ELSE Save(p, [NewState("preparing") EXCEPT !.lids = st[p].lids,
+                                                     !.cver = st[p].cver], "f_save1")
     /\ UNCHANGED <<src, rb, nextId, tok, lid, nxt, prev, sv, idx, after>> /\ KeepAll
 
 \* Restored branch: source.GetPropertiesAsync; fence and release if still locked.
 RsProps(p) ==
     /\ pc[p] = "rs_props"
-    /\ Goto(p, IF src.lease # None THEN "f_save1" ELSE "c_save")
+    /\ Goto(p, IF src.lease # None THEN "f_save1"
+               ELSE IF st[p].phase = "complete" THEN "cl_rec" ELSE "c_save")
     /\ UNCHANGED <<storage, locals>> /\ KeepAll
 
 (* FenceSourceAsync                                                        *)
@@ -263,11 +295,11 @@ FChange(p) ==
          ELSE Finish(p) /\ UNCHANGED src
     /\ UNCHANGED <<rb, nextId, locals>> /\ KeepAll
 
-\* LeaseIds = [next]; SaveAsync
+\* SaveAsync retains the FULL lease history (#194).
 FSave2(p) ==
     /\ pc[p] = "f_save2"
     /\ lid' = [lid EXCEPT ![p] = nxt[p]]
-    /\ Save(p, [st[p] EXCEPT !.lids = <<nxt[p]>>], AfterFence(st[p].phase))
+    /\ Save(p, st[p], AfterFence(st[p].phase))
     /\ UNCHANGED <<src, rb, nextId, tok, nxt, prev, sv, idx, after>> /\ KeepAll
 
 (* Preparing                                                               *)
@@ -408,7 +440,9 @@ RSave2(p) ==
 RsRelease(p) ==
     /\ pc[p] = "rs_release"
     /\ IF src.lease = lid[p] /\ lid[p] # None
-         THEN src' = [src EXCEPT !.lease = None] /\ Goto(p, "c_save") /\ UNCHANGED ctl
+         THEN src' = [src EXCEPT !.lease = None]
+              /\ Goto(p, IF st[p].phase = "complete" THEN "cl_rec" ELSE "c_save")
+              /\ UNCHANGED ctl
          ELSE Finish(p) /\ UNCHANGED src
     /\ UNCHANGED <<rb, nextId, locals>> /\ KeepAll
 
@@ -419,7 +453,39 @@ CSave(p) ==
     /\ Save(p, [st[p] EXCEPT !.phase = "complete"], "cl_rec")
     /\ UNCHANGED <<src, rb, nextId, tok, lid, nxt, prev, sv, idx>> /\ KeepAll
 
-\* Exception (finally releases the control lease) or crash (it does not).
+(* Orphan sweep: list generation, check source unlocked, renew, delete by ETag. *)
+
+OrphanList(p) ==
+    /\ pc[p] = "orphan_list"
+    /\ IF \E n \in Ids : rb[n].ex
+         THEN \E n \in Ids :
+              /\ rb[n].ex
+              /\ nxt' = [nxt EXCEPT ![p] = n]
+              /\ sv' = [sv EXCEPT ![p] = rb[n].ver]
+              /\ Goto(p, "orphan_props")
+              /\ UNCHANGED ctl
+         ELSE Finish(p) /\ UNCHANGED <<nxt, sv>>
+    /\ UNCHANGED <<src, rb, nextId, tok, st, lid, prev, idx, after>> /\ KeepAll
+
+\* CleanupOrphansAsync: source.GetPropertiesAsync; locked sources are preserved.
+OrphanProps(p) ==
+    /\ pc[p] = "orphan_props"
+    /\ IF src.ex /\ src.lease = None
+         THEN Goto(p, "orphan_delete") /\ UNCHANGED ctl
+         ELSE Finish(p)
+    /\ UNCHANGED <<src, rb, nextId, locals>> /\ KeepAll
+
+\* DeleteIfExistsAsync(IfMatch = listed copy ETag), after EnsureHeldAsync.
+OrphanDelete(p) ==
+    /\ pc[p] = "orphan_delete"
+    /\ renewed[p]
+    /\ rb' = IF rb[nxt[p]].ex /\ rb[nxt[p]].ver = sv[p]
+                THEN [rb EXCEPT ![nxt[p]] = [ex |-> FALSE, data |-> <<>>, ver |-> @.ver + 1]]
+                ELSE rb
+    /\ Finish(p)
+    /\ UNCHANGED <<src, nextId, locals>> /\ KeepAll
+
+\* Exception (DisposeAsync releases global ownership) or crash (it does not).
 Abort(p) ==
     /\ pc[p] # "idle"
     /\ aborts < MaxAborts
@@ -446,6 +512,7 @@ Compactor(p) ==
     \/ PEtag(p) \/ PVerify(p) \/ PSave(p)
     \/ RVerify(p) \/ RSave(p) \/ RTruncate(p) \/ RCopy(p) \/ RVerify2(p)
     \/ RSave2(p) \/ RsRelease(p) \/ CSave(p) \/ Abort(p)
+    \/ OrphanList(p) \/ OrphanProps(p) \/ OrphanDelete(p)
 
 -----------------------------------------------------------------------------
 (* Writer: AddStorageRecord                                                *)
@@ -497,10 +564,11 @@ RRead(r) ==
     /\ UNCHANGED rseen /\ KeepR
 
 Next ==
-    \/ \E p \in Procs : Compactor(p)
-    \/ Expire
-    \/ \E w \in Writers : WEnsure(w) \/ WExists(w) \/ WAppend(w)
-    \/ \E r \in Readers : REnsure(r) \/ RRead(r)
+    \/ \E p \in Procs :
+         RenewForSave(p) \/ (Compactor(p) /\ renewed' = [renewed EXCEPT ![p] = FALSE])
+    \/ Expire /\ UNCHANGED renewed
+    \/ (\E w \in Writers : WEnsure(w) \/ WExists(w) \/ WAppend(w)) /\ UNCHANGED renewed
+    \/ (\E r \in Readers : REnsure(r) \/ RRead(r)) /\ UNCHANGED renewed
 
 Spec == Init /\ [][Next]_vars
 
@@ -508,6 +576,11 @@ Spec == Init /\ [][Next]_vars
 (* Properties                                                              *)
 
 DoneC == {"ok", "409", "404"}
+
+\* Fail explicitly if the finite ID budget could prevent a needed recovery.
+IdBudgetSufficient ==
+    (Recoverers # {} /\ RecoveryNeeded /\ ctl.owner = None /\
+      (\A p \in Procs : pc[p] = "idle")) => IdsLeft(3)
 
 \* Nothing is running and recovery has nothing it can do.
 Quiescent ==
@@ -552,5 +625,9 @@ RecoversWhenQuiescent ==
 \* P6. Once quiescent, every recovery copy is tracked for cleanup.
 NoOrphanCopies ==
     Quiescent => \A n \in Ids : rb[n].ex => (ctl.st.rec = n \/ n \in ctl.st.retired)
+
+\* Negative reachability check: TLC must find an actual completed compaction.
+NeverCompletes ==
+    ~(\E p \in Compactors : after[p] = "post" /\ pc[p] = "cl_done")
 
 =============================================================================

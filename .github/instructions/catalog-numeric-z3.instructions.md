@@ -5,7 +5,9 @@ applyTo: "catalog/models/MetricDefinition.cs,catalog/policies/PercentImprovement
 # Metric normalization is formally modelled
 
 `formal/z3/catalog-numeric/model.py` is a Z3 model of metric normalization and
-the percent change computed from it. `make formal` checks it in CI.
+the percent change computed from it. `make formal` (part of `make ci`) checks
+it in CI. Authors follow the `catalog-numeric-z3` skill
+(`.agents/skills/catalog-numeric-z3/SKILL.md`) to bring the model back in line.
 
 Code review must flag a pull request that changes any of these without a matching
 update to `model.py`, `expected.txt`, or an explanation in the PR description:
