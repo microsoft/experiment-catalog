@@ -406,6 +406,14 @@ You can filter the comparison by tags:
 curl -i "http://localhost:6010/api/projects/project-example/experiments/experiment-000/compare?include-tags=tag1,tag2&exclude-tags=tag3"
 ```
 
+For results containing metrics, exclude-only tag filters remove only results
+whose reference belongs to an excluded tag. Results without a reference remain
+in the aggregate, even when excluded tags have no references. When include tags
+are selected, results containing metrics without a reference are removed because
+they cannot match an included tag. Set-level annotation-only results retain
+their existing tag-filter bypass. An explicit reference boundary still removes
+all results without a reference before tag filtering.
+
 To compare against a particular set without changing any baseline designation,
 pass all three `compare-project`, `compare-experiment`, and `compare-set`
 parameters to `compare` or `sets/{set}/compare-by-ref`. The response retains
