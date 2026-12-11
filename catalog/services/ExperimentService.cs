@@ -78,6 +78,7 @@ public class ExperimentService(
         var (includeTags, excludeTags) = await LoadTagsAsync(projectName, includeTagsStr, excludeTagsStr, cancellationToken);
         comparison.MetricDefinitions = (await storageService.GetMetricsAsync(projectName, cancellationToken))
             .ToDictionary(x => x.Name);
+        var aggregateFunctions = new AggregateFunctionValidator(comparison.MetricDefinitions);
         var experiment = await storageService.GetExperimentAsync(projectName, experimentName, cancellationToken: cancellationToken);
         experiment.MetricDefinitions = comparison.MetricDefinitions;
         var refs = await ResolveRefFilterAsync(experiment, refFilter, cancellationToken);
@@ -111,6 +112,8 @@ public class ExperimentService(
                 projectBaselineByRef,
                 baselineSet,
                 baselineSetResults);
+            aggregateFunctions.AddSet(
+                $"project baseline {projectName}/{baseline.Name}/{baselineSet}", baselineSetResults);
         }
         catch (Exception e)
         {
@@ -157,6 +160,11 @@ public class ExperimentService(
         {
             experimentBaselineByRef = projectBaselineByRef;
         }
+        if (!ReferenceEquals(comparison.ExperimentBaseline, comparison.ProjectBaseline))
+        {
+            aggregateFunctions.AddSet(
+                $"experiment baseline {projectName}/{experiment.Name}/{experimentBaselineSet}", experimentBaselineResults);
+        }
 
         IDictionary<string, Result>? targetByRef = experimentBaselineByRef;
         if (target is not null)
@@ -175,6 +183,8 @@ public class ExperimentService(
             AddDerivedGroup(derivedGroups, comparison.ComparisonTarget.Result, targetSetResults);
             targetByRef = targetExperiment.AggregateSetByRef(target.Set, targetResults);
             AddDerivedGroupsByRef(derivedGroups, targetByRef, target.Set, targetSetResults);
+            aggregateFunctions.AddSet(
+                $"target {target.Project}/{target.Experiment}/{target.Set}", targetSetResults);
         }
 
         // get the sets
@@ -232,10 +242,12 @@ public class ExperimentService(
                     setByRef,
                     x.Set,
                     setResults);
+                aggregateFunctions.AddSet($"{projectName}/{experiment.Name}/{x.Set}", setResults);
                 return entity;
             })
             .ToList();
 
+        aggregateFunctions.Validate();
         await derivedMetricService.ApplyAsync(
             derivedGroups,
             comparison.MetricDefinitions,
@@ -301,6 +313,7 @@ public class ExperimentService(
         var (includeTags, excludeTags) = await LoadTagsAsync(projectName, includeTagsStr, excludeTagsStr, cancellationToken);
         comparison.MetricDefinitions = (await storageService.GetMetricsAsync(projectName, cancellationToken))
             .ToDictionary(x => x.Name);
+        var aggregateFunctions = new AggregateFunctionValidator(comparison.MetricDefinitions);
         var experiment = await storageService.GetExperimentAsync(projectName, experimentName, cancellationToken: cancellationToken);
         experiment.MetricDefinitions = comparison.MetricDefinitions;
         var refs = await ResolveRefFilterAsync(experiment, refFilter, cancellationToken);
@@ -322,6 +335,10 @@ public class ExperimentService(
                 derivedGroups,
                 comparison.ProjectBaseline,
                 baselineFiltered);
+            aggregateFunctions.AddSet(
+                $"project baseline {projectName}/{baseline.Name}/{comparison.ProjectBaseline.Set}",
+                baselineFiltered.Where(result => result.Set == comparison.ProjectBaseline.Set),
+                byRefOnly: true);
         }
         catch (Exception e)
         {
@@ -350,6 +367,10 @@ public class ExperimentService(
                 derivedGroups,
                 comparison.ExperimentBaseline,
                 experimentFiltered);
+            aggregateFunctions.AddSet(
+                $"experiment baseline {projectName}/{experiment.Name}/{comparison.ExperimentBaseline.Set}",
+                experimentFiltered.Where(result => result.Set == comparison.ExperimentBaseline.Set),
+                byRefOnly: true);
         }
 
         if (target is not null)
@@ -364,6 +385,10 @@ public class ExperimentService(
                 Results = targetExperiment.AggregateSetByRef(target.Set, targetResults),
             };
             AddDerivedGroupsByRef(derivedGroups, comparison.ComparisonTarget, targetResults);
+            aggregateFunctions.AddSet(
+                $"target {target.Project}/{target.Experiment}/{target.Set}",
+                targetResults.Where(result => result.Set == target.Set),
+                byRefOnly: true);
         }
 
         // get the set experiment
@@ -378,7 +403,12 @@ public class ExperimentService(
             derivedGroups,
             comparison.ExperimentSet,
             experimentFiltered);
+        aggregateFunctions.AddSet(
+            $"{projectName}/{experiment.Name}/{setName}",
+            experimentFiltered.Where(result => result.Set == setName),
+            byRefOnly: true);
 
+        aggregateFunctions.Validate();
         await derivedMetricService.ApplyAsync(
             derivedGroups,
             comparison.MetricDefinitions,
@@ -466,7 +496,7 @@ public class ExperimentService(
         var experimentFiltered = experiment.Filter(includeTags, excludeTags);
         experiment.MetricDefinitions = metricDefinitions;
 
-        // get the results
+        // This experiment is request-local and is not aggregated again after this in-place reduction.
         var results = experiment.AggregateSetByEachResult(setName, experimentFiltered)
             ?? Enumerable.Empty<Result>();
 

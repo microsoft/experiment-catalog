@@ -99,7 +99,7 @@ public class CalculateStatisticsService(
         }
 
         // identify metrics eligible for p-value calculation (must use a numeric average and not be tagged 'no-p')
-        var eligibleMetrics = GetEligibleMetrics(experimentResult, experiment.MetricDefinitions);
+        var eligibleMetrics = GetEligibleMetrics(baselineResult, experimentResult, experiment.MetricDefinitions);
 
         // calculate p-values and confidence intervals for each eligible metric
         foreach (var metric in eligibleMetrics)
@@ -127,26 +127,32 @@ public class CalculateStatisticsService(
     /// A metric is eligible if it uses Average or AverageByRef and is not tagged with 'no-p'.
     /// </summary>
     private IEnumerable<string> GetEligibleMetrics(
+        IDictionary<string, Result> baselineResult,
         IDictionary<string, Result> experimentResult,
         IDictionary<string, MetricDefinition> metricDefinitions)
     {
         return experimentResult.Values
             .Where(x => x.Metrics is not null)
-            .SelectMany(x => x.Metrics!.Keys)
-            .Distinct()
-            .Where(metricName =>
+            .SelectMany(x => x.Metrics!)
+            .GroupBy(pair => pair.Key)
+            .Where(group =>
             {
-                metricDefinitions.TryGetValue(metricName, out var definition);
+                metricDefinitions.TryGetValue(group.Key, out var definition);
 
                 // exclude metrics tagged with 'no-p'
                 if (definition?.Tags?.Contains("no-p") == true)
                     return false;
 
-                // statistics pair per-ref averages, which supports both numeric average modes
-                return definition?.AggregateFunction is
-                    AggregateFunctions.Average or
-                    AggregateFunctions.AverageByRef;
-            });
+                var functions = group.Select(pair => pair.Value.AggregateFunction)
+                    .Concat(baselineResult.Values
+                        .Where(result => result.Metrics?.ContainsKey(group.Key) == true)
+                        .Select(result => result.Metrics![group.Key].AggregateFunction))
+                    .Distinct()
+                    .ToList();
+                return functions.Count == 1 && functions[0] is
+                    AggregateFunctions.Average or AggregateFunctions.AverageByRef;
+            })
+            .Select(group => group.Key);
     }
 
     /// <summary>

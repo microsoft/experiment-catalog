@@ -2,6 +2,85 @@
 
 Use this file for multi-step work where durable context matters.
 
+## Global compaction recovery (#192, #193)
+
+- Outcome: One account-wide maintenance owner serializes manual/scheduled
+  compaction and recovery; abandoned source leases and late-created recovery
+  copies are eventually recovered without producer coordination.
+- Constraints: Keep infinite source protection through verified restoration,
+  unique disposable recovery copies, conditional storage operations, and
+  normal concurrent ingestion. Never replay a restored backup over new results.
+- Milestones:
+  1. Reproduce late source acquisition and recovery-copy creation with the
+     deterministic storage transport before changing production behavior.
+  2. Add global ownership, ETag-conditioned recovery records, retained source
+     lease candidates, phase-independent lease discovery, and orphan cleanup.
+  3. Cover stale state writes, cross-experiment contention, and cleanup safety;
+     run checks/tests, document rollout, and publish a PR closing both issues.
+- Verification: Targeted red-to-green tests; `make check` before `make test`;
+  real-storage integration tests; `make ci` before pushing.
+- Status: [x] regressions; [x] protocol; [x] checks/tests; [x] docs;
+  [x] ready to publish.
+- Checkpoint: All four initial reproductions failed before production changes.
+  The expanded deterministic suite now passes 64 cases, including delayed state
+  writes and source acquisitions after another full compaction. New recovery
+  copies live under the reserved `.compaction/` prefix so an orphan sweep never
+  guesses that an ordinary root-level experiment is disposable.
+- Verification checkpoint: `make check` passed with zero warnings/errors.
+  The complete .NET suite passed 246 tests with no skips, including four
+  opt-in Azurite cases. Real storage confirmed cross-project exclusion,
+  cross-client recovery, and 30,001 blocks becoming one with identical content
+  and metadata. The metadata-free `$root` container is also covered by the
+  deterministic transport after integration exposed the listing assumption.
+- Final harness verification: `CI=1 make ci` passed smoke, static checks,
+  242 .NET tests (four opt-in emulator cases skipped in the normal harness),
+  21 Python tests, 108 UI unit tests, and all 258 browser tests. The separate
+  full .NET run above enabled every emulator case and had no skips.
+- Rollout: Drain every old optimizer before switching ownership protocols.
+
+## Recoverable append-blob compaction (#183)
+
+- Outcome: Preserve native concurrent append throughput while making compaction
+  exclusive, crash-recoverable, and safe across catalog instances.
+- Constraints: No producer coordinator, per-record finalize step, canonical blob
+  deletion, or external service. Contention remains a retryable 409. Never
+  expose partial data or delete the only validated complete recovery copy.
+- Milestones:
+  1. Add deterministic storage-boundary regressions and capture their failures
+     against the original implementation before modifying production behavior.
+  2. Implement durable compaction phases, storage-backed ownership with fencing,
+     lease-protected overwrite/restore, safe reads, and idempotent recovery.
+  3. Cover fault boundaries and concurrent readers/writers/optimizers, validate
+     actual Azure-compatible lease semantics and a 30,000-record workload, and
+     document safe deployment/recovery.
+- Verification: Targeted red-to-green tests; `make check` before `make test`;
+  real-storage integration checks for lease preservation and block reduction.
+- Status: [x] failing regressions; [x] protocol; [x] checks; [x] tests; [x] docs.
+- Design risks to resolve: Infinite source leases must fence stale owners during
+  recovery without opening an unprotected write window. Recovery discovery must
+  not depend on loading a damaged canonical experiment or enabled optimization.
+  Leases do not protect readers; use conditioned reads and explicit contention.
+- Checkpoint: Six original regression cases failed before production changes,
+  including an acknowledged late append disappearing and a retry wiping the
+  only complete recovery copy. The expanded deterministic suite covers fault
+  boundaries, fencing, ambiguous responses, metadata, cancellation, and cache
+  safety. The isolated Azurite run confirmed lease-preserving overwrite,
+  cross-client recovery, and 30,001 blocks compacting to one with identical
+  bytes/metadata. Measured emulator read time was approximately 1,151 ms before
+  and 6 ms after; these measurements are not production latency guarantees.
+- Final verification: `make check` passed with zero build/type warnings or
+  errors. `CI=1 make test` passed all suites; after adding the tag/control-name
+  collision regression and reserving `.compaction/`, the final complete .NET
+  rerun passed 238 tests with all three Azurite integration tests enabled and
+  no skips. This includes 57 deterministic compaction cases plus three real
+  storage-protocol cases. The Python suites passed 17 CLI and four runner tests,
+  the UI unit suite passed 108 tests, and pinned-container Playwright passed
+  258 browser tests. Final emulator measurements were 30,001 blocks to one,
+  identical bytes/metadata, and approximately 1,450 ms to 6.9 ms per full read.
+- Deployment: Drain old optimizers on every instance before enabling the new
+  protocol; do not break infinite source leases or discard legacy recovery
+  artifacts. Operational recovery/rollout instructions are in `catalog/README.md`.
+
 ## Objective
 
 - Outcome: Allow trusted deployment-time Python files to add derived numeric
