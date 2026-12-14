@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -17,6 +18,52 @@ public class ExperimentService(
     IConfigFactory<IConfig> configFactory,
     IDerivedMetricService derivedMetricService)
 {
+    private const int MaxCachedComparisons = 128;
+    private readonly ConcurrentDictionary<string, Comparison> comparisonCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, ComparisonByRef> comparisonByRefCache = new(StringComparer.Ordinal);
+
+    private static void TrimCacheIfNeeded<TValue>(ConcurrentDictionary<string, TValue> cache, int maxEntries)
+    {
+        if (cache.Count <= maxEntries) return;
+        var toRemove = cache.Count - (maxEntries * 3 / 4);
+        foreach (var key in cache.Keys)
+        {
+            if (toRemove <= 0) break;
+            if (cache.TryRemove(key, out _)) toRemove--;
+        }
+    }
+
+    private static Dictionary<string, List<Result>> GroupBySet(IEnumerable<Result>? results)
+    {
+        var map = new Dictionary<string, List<Result>>(StringComparer.Ordinal);
+        if (results is null) return map;
+        foreach (var r in results)
+        {
+            if (string.IsNullOrEmpty(r.Set)) continue;
+            if (!map.TryGetValue(r.Set, out var list))
+            {
+                list = new List<Result>();
+                map[r.Set] = list;
+            }
+            list.Add(r);
+        }
+        return map;
+    }
+
+    private static Dictionary<string, int> CountBySet(IReadOnlyList<Result>? results)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (results is null) return counts;
+        for (int i = 0; i < results.Count; i++)
+        {
+            var set = results[i].Set;
+            if (string.IsNullOrEmpty(set)) continue;
+            counts.TryGetValue(set, out var count);
+            counts[set] = count + 1;
+        }
+        return counts;
+    }
+
     /// <summary>
     /// Lists the distinct set names for an experiment.
     /// </summary>
@@ -47,9 +94,16 @@ public class ExperimentService(
         string excludeTagsStr,
         CancellationToken cancellationToken = default)
     {
-        var includeTags = await storageService.GetTagsAsync(projectName, includeTagsStr.AsArray(() => [])!, cancellationToken);
-        var excludeTags = await storageService.GetTagsAsync(projectName, excludeTagsStr.AsArray(() => [])!, cancellationToken);
-        return (includeTags, excludeTags);
+        var includeNames = includeTagsStr.AsArray(() => [])!;
+        var excludeNames = excludeTagsStr.AsArray(() => [])!;
+        var includeTask = includeNames.Length == 0
+            ? Task.FromResult<IList<Tag>>(Array.Empty<Tag>())
+            : storageService.GetTagsAsync(projectName, includeNames, cancellationToken);
+        var excludeTask = excludeNames.Length == 0
+            ? Task.FromResult<IList<Tag>>(Array.Empty<Tag>())
+            : storageService.GetTagsAsync(projectName, excludeNames, cancellationToken);
+        await Task.WhenAll(includeTask, excludeTask);
+        return (includeTask.Result, excludeTask.Result);
     }
 
     /// <summary>
@@ -70,25 +124,50 @@ public class ExperimentService(
         ComparisonTarget? target = null,
         RefFilter? refFilter = null)
     {
+        var config = await configFactory.GetAsync(cancellationToken);
+
+        string? cacheKey = null;
+        if (storageService is IStorageETagProvider etagProvider)
+        {
+            var fingerprint = await etagProvider.TryGetComparisonFingerprintAsync(
+                projectName, experimentName, includeTagsStr, excludeTagsStr, target, cancellationToken);
+            if (fingerprint is not null)
+            {
+                cacheKey = $"cmp|{fingerprint}|rf:{refFilter?.Set}/{refFilter?.Metric}|cfg:{config.CALC_PVALUES_USING_X_SAMPLES}:{config.CONFIDENCE_LEVEL}:{config.MIN_ITERATIONS_TO_CALC_PVALUES}";
+                if (comparisonCache.TryGetValue(cacheKey, out var cachedComparison))
+                {
+                    CatalogTelemetry.RecordCacheHit("comparison");
+                    return cachedComparison;
+                }
+                CatalogTelemetry.RecordCacheMiss("comparison");
+            }
+        }
+
         var comparison = new Comparison();
         var derivedGroups = new List<DerivedMetricGroup>();
         IDictionary<string, Result>? projectBaselineByRef = null;
         IDictionary<string, Result>? experimentBaselineByRef = null;
-        var setsByRef = new Dictionary<string, IDictionary<string, Result>>();
-        var (includeTags, excludeTags) = await LoadTagsAsync(projectName, includeTagsStr, excludeTagsStr, cancellationToken);
-        comparison.MetricDefinitions = (await storageService.GetMetricsAsync(projectName, cancellationToken))
-            .ToDictionary(x => x.Name);
+        var setsByRef = new Dictionary<string, IDictionary<string, Result>>(StringComparer.Ordinal);
+
+        var tagsTask = LoadTagsAsync(projectName, includeTagsStr, excludeTagsStr, cancellationToken);
+        var metricsTask = storageService.GetMetricsAsync(projectName, cancellationToken);
+        var experimentTask = storageService.GetExperimentAsync(projectName, experimentName, cancellationToken: cancellationToken);
+        var baselineTask = TryGetProjectBaselineAsync(projectName, cancellationToken);
+        await Task.WhenAll(tagsTask, metricsTask, experimentTask, baselineTask);
+
+        var (includeTags, excludeTags) = tagsTask.Result;
+        comparison.MetricDefinitions = metricsTask.Result.ToDictionary(x => x.Name);
         var metricDefinitionsHash = Statistics.GetMetricDefinitionsHash(comparison.MetricDefinitions.Values);
         var aggregateFunctions = new AggregateFunctionValidator(comparison.MetricDefinitions);
-        var experiment = await storageService.GetExperimentAsync(projectName, experimentName, cancellationToken: cancellationToken);
+        var experiment = experimentTask.Result;
         experiment.MetricDefinitions = comparison.MetricDefinitions;
         var refs = await ResolveRefFilterAsync(experiment, refFilter, cancellationToken);
         comparison.RefFilterRefs = refs;
 
         // get the project baseline
-        try
+        var baseline = baselineTask.Result;
+        if (baseline is not null)
         {
-            var baseline = await storageService.GetProjectBaselineAsync(projectName, cancellationToken);
             var baselineSet = baseline.BaselineSet ?? baseline.LastSet;
             var baselineFiltered = baseline.Filter(includeTags, excludeTags, refs)?.ToList() ?? [];
             var baselineSetResults = baselineFiltered
@@ -100,14 +179,16 @@ public class ExperimentService(
                 Project = projectName,
                 Experiment = baseline.Name,
                 Set = baselineSet,
-                Result = baseline.AggregateSet(baselineSet, baselineFiltered),
+                Result = string.IsNullOrEmpty(baselineSet) ? null : baseline.AggregatePreFilteredSet(baselineSet, baselineSetResults),
                 Count = baseline.Results?.Count(x => x.Set == baselineSet), // unfiltered count
             };
             AddDerivedGroup(
                 derivedGroups,
                 comparison.ProjectBaseline.Result,
                 baselineSetResults);
-            projectBaselineByRef = baseline.AggregateSetByRef(baselineSet, baselineFiltered);
+            projectBaselineByRef = string.IsNullOrEmpty(baselineSet)
+                ? null
+                : baseline.AggregatePreFilteredSetByRef(baselineSet, baselineSetResults);
             AddDerivedGroupsByRef(
                 derivedGroups,
                 projectBaselineByRef,
@@ -116,20 +197,16 @@ public class ExperimentService(
             aggregateFunctions.AddSet(
                 $"project baseline {projectName}/{baseline.Name}/{baselineSet}", baselineSetResults);
         }
-        catch (Exception e)
-        {
-            logger.LogWarning(e, "Failed to get baseline experiment for project {projectName}.", projectName);
-        }
-
-        // get configuration
-        var config = await configFactory.GetAsync(cancellationToken);
 
         // get the experiment baseline
         var experimentBaselineSet = experiment.BaselineSet ?? experiment.FirstSet;
         var experimentFiltered = experiment.Filter(includeTags, excludeTags, refs)?.ToList() ?? [];
-        var experimentBaselineResults = experimentFiltered
-            .Where(result => result.Set == experimentBaselineSet)
-            .ToList();
+        var filteredBySet = GroupBySet(experimentFiltered);
+        var unfilteredCounts = CountBySet(experiment.Results);
+        IReadOnlyList<Result> experimentBaselineResults =
+            !string.IsNullOrEmpty(experimentBaselineSet) && filteredBySet.TryGetValue(experimentBaselineSet, out var baseList)
+                ? baseList
+                : Array.Empty<Result>();
         experiment.MetricDefinitions = comparison.MetricDefinitions;
         comparison.ExperimentBaseline =
             string.Equals(experiment.Baseline, ":project", StringComparison.OrdinalIgnoreCase)
@@ -139,8 +216,10 @@ public class ExperimentService(
                 Project = projectName,
                 Experiment = experiment.Name,
                 Set = experimentBaselineSet,
-                Result = experiment.AggregateSet(experimentBaselineSet, experimentFiltered),
-                Count = experiment.Results?.Count(x => x.Set == experimentBaselineSet), // unfiltered count
+                Result = string.IsNullOrEmpty(experimentBaselineSet)
+                    ? null
+                    : experiment.AggregatePreFilteredSet(experimentBaselineSet, experimentBaselineResults),
+                Count = !string.IsNullOrEmpty(experimentBaselineSet) && unfilteredCounts.TryGetValue(experimentBaselineSet, out var bc) ? bc : 0,
             };
         if (!ReferenceEquals(comparison.ExperimentBaseline, comparison.ProjectBaseline))
         {
@@ -148,23 +227,20 @@ public class ExperimentService(
                 derivedGroups,
                 comparison.ExperimentBaseline?.Result,
                 experimentBaselineResults);
-            experimentBaselineByRef = experiment.AggregateSetByRef(
-                experimentBaselineSet,
-                experimentFiltered);
+            experimentBaselineByRef = string.IsNullOrEmpty(experimentBaselineSet)
+                ? null
+                : experiment.AggregatePreFilteredSetByRef(experimentBaselineSet, experimentBaselineResults);
             AddDerivedGroupsByRef(
                 derivedGroups,
                 experimentBaselineByRef,
                 experimentBaselineSet,
                 experimentBaselineResults);
+            aggregateFunctions.AddSet(
+                $"experiment baseline {projectName}/{experiment.Name}/{experimentBaselineSet}", experimentBaselineResults);
         }
         else
         {
             experimentBaselineByRef = projectBaselineByRef;
-        }
-        if (!ReferenceEquals(comparison.ExperimentBaseline, comparison.ProjectBaseline))
-        {
-            aggregateFunctions.AddSet(
-                $"experiment baseline {projectName}/{experiment.Name}/{experimentBaselineSet}", experimentBaselineResults);
         }
 
         IDictionary<string, Result>? targetByRef = experimentBaselineByRef;
@@ -172,83 +248,76 @@ public class ExperimentService(
         {
             var (targetExperiment, targetResults) = await LoadTargetAsync(
                 projectName, experiment, target, includeTags, excludeTags, comparison.MetricDefinitions, cancellationToken, refs);
+            var targetSetResults = targetResults.Where(x => x.Set == target.Set).ToList();
             comparison.ComparisonTarget = new ComparisonEntity
             {
                 Project = target.Project,
                 Experiment = target.Experiment,
                 Set = target.Set,
-                Result = targetExperiment.AggregateSet(target.Set, targetResults),
+                Result = targetExperiment.AggregatePreFilteredSet(target.Set, targetSetResults),
                 Count = targetExperiment.Results?.Count(x => x.Set == target.Set),
             };
-            var targetSetResults = targetResults.Where(x => x.Set == target.Set).ToList();
             AddDerivedGroup(derivedGroups, comparison.ComparisonTarget.Result, targetSetResults);
-            targetByRef = targetExperiment.AggregateSetByRef(target.Set, targetResults);
+            targetByRef = targetExperiment.AggregatePreFilteredSetByRef(target.Set, targetSetResults);
             AddDerivedGroupsByRef(derivedGroups, targetByRef, target.Set, targetSetResults);
             aggregateFunctions.AddSet(
                 $"target {target.Project}/{target.Experiment}/{target.Set}", targetSetResults);
         }
 
-        // get the sets
-        comparison.Sets = experiment.AggregateAllSets(experimentFiltered)
-            .Select(x =>
-            {
-                var setResults = experimentFiltered
-                    .Where(result => result.Set == x.Set)
-                    .ToList();
-                // find matching statistics
-                var statistics = target is null && refFilter is null ? experiment.Statistics?.LastOrDefault(y =>
-                {
-                    if (y.Set != x.Set) return false;
-                    if (y.BaselineExperiment != comparison.ExperimentBaseline?.Experiment) return false;
-                    if (y.BaselineSet != comparison.ExperimentBaseline?.Set) return false;
-                    if (y.BaselineResultCount != comparison.ExperimentBaseline?.Count) return false;
-                    if (y.SetResultCount != experiment.Results?.Count(z => z.Set == x.Set)) return false; // unfiltered count
-                    if (y.NumSamples != config.CALC_PVALUES_USING_X_SAMPLES) return false;
-                    if (y.ConfidenceLevel != config.CONFIDENCE_LEVEL) return false;
-                    if (y.MinIterations != config.MIN_ITERATIONS_TO_CALC_PVALUES) return false;
-                    if (y.MetricDefinitionsHash != metricDefinitionsHash) return false;
-                    return true;
-                }) : null;
+        // get the sets (single-pass using pre-grouped filteredBySet & unfilteredCounts)
+        var setEntities = new List<ComparisonEntity>();
+        foreach (var setName in experiment.Sets)
+        {
+            IReadOnlyList<Result> setResults = filteredBySet.TryGetValue(setName, out var list)
+                ? list
+                : Array.Empty<Result>();
+            var aggregated = experiment.AggregatePreFilteredSet(setName, setResults);
+            var unfilteredSetCount = unfilteredCounts.TryGetValue(setName, out var c) ? c : 0;
 
-                // fold statistics into result metrics
-                if (statistics?.Metrics is not null && x.Metrics is not null)
+            // find matching statistics
+            var statistics = target is null && refFilter is null ? experiment.Statistics?.LastOrDefault(y =>
+            {
+                if (y.Set != setName) return false;
+                if (y.BaselineExperiment != comparison.ExperimentBaseline?.Experiment) return false;
+                if (y.BaselineSet != comparison.ExperimentBaseline?.Set) return false;
+                if (y.BaselineResultCount != comparison.ExperimentBaseline?.Count) return false;
+                if (y.SetResultCount != unfilteredSetCount) return false; // unfiltered count
+                if (y.NumSamples != config.CALC_PVALUES_USING_X_SAMPLES) return false;
+                if (y.ConfidenceLevel != config.CONFIDENCE_LEVEL) return false;
+                if (y.MinIterations != config.MIN_ITERATIONS_TO_CALC_PVALUES) return false;
+                if (y.MetricDefinitionsHash != metricDefinitionsHash) return false;
+                return true;
+            }) : null;
+
+            // fold statistics into result metrics
+            if (statistics?.Metrics is not null && aggregated.Metrics is not null)
+            {
+                foreach (var (metricName, statisticsMetric) in statistics.Metrics)
                 {
-                    foreach (var (metricName, statisticsMetric) in statistics.Metrics)
+                    if (aggregated.Metrics.TryGetValue(metricName, out var resultMetric))
                     {
-                        if (x.Metrics.TryGetValue(metricName, out var resultMetric))
-                        {
-                            resultMetric.PValue = statisticsMetric.PValue;
-                            resultMetric.CILower = statisticsMetric.CILower;
-                            resultMetric.CIUpper = statisticsMetric.CIUpper;
-                        }
+                        resultMetric.PValue = statisticsMetric.PValue;
+                        resultMetric.CILower = statisticsMetric.CILower;
+                        resultMetric.CIUpper = statisticsMetric.CIUpper;
                     }
                 }
+            }
 
-                var entity = new ComparisonEntity
-                {
-                    Project = projectName,
-                    Experiment = experiment.Name,
-                    Set = x.Set,
-                    Result = x,
-                };
-                AddDerivedGroup(
-                    derivedGroups,
-                    entity.Result,
-                    setResults);
-                var setByRef = experiment.AggregateSetByRef(x.Set, experimentFiltered);
-                if (!string.IsNullOrEmpty(x.Set) && setByRef is not null)
-                {
-                    setsByRef[x.Set] = setByRef;
-                }
-                AddDerivedGroupsByRef(
-                    derivedGroups,
-                    setByRef,
-                    x.Set,
-                    setResults);
-                aggregateFunctions.AddSet($"{projectName}/{experiment.Name}/{x.Set}", setResults);
-                return entity;
-            })
-            .ToList();
+            var entity = new ComparisonEntity
+            {
+                Project = projectName,
+                Experiment = experiment.Name,
+                Set = setName,
+                Result = aggregated,
+            };
+            AddDerivedGroup(derivedGroups, entity.Result, setResults);
+            var setByRef = experiment.AggregatePreFilteredSetByRef(setName, setResults);
+            setsByRef[setName] = setByRef;
+            AddDerivedGroupsByRef(derivedGroups, setByRef, setName, setResults);
+            aggregateFunctions.AddSet($"{projectName}/{experiment.Name}/{setName}", setResults);
+            setEntities.Add(entity);
+        }
+        comparison.Sets = setEntities;
 
         aggregateFunctions.Validate();
         await derivedMetricService.ApplyAsync(
@@ -288,7 +357,26 @@ public class ExperimentService(
                 comparison.MetricDefinitions);
         }
 
+        if (cacheKey is not null)
+        {
+            comparisonCache[cacheKey] = comparison;
+            TrimCacheIfNeeded(comparisonCache, MaxCachedComparisons);
+        }
+
         return comparison;
+    }
+
+    private async Task<Experiment?> TryGetProjectBaselineAsync(string projectName, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await storageService.GetProjectBaselineAsync(projectName, cancellationToken);
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "Failed to get baseline experiment for project {projectName}.", projectName);
+            return null;
+        }
     }
 
     /// <summary>
@@ -311,45 +399,70 @@ public class ExperimentService(
         ComparisonTarget? target = null,
         RefFilter? refFilter = null)
     {
+        string? cacheKey = null;
+        if (storageService is IStorageETagProvider etagProvider)
+        {
+            var fingerprint = await etagProvider.TryGetComparisonFingerprintAsync(
+                projectName, experimentName, includeTagsStr, excludeTagsStr, target, cancellationToken);
+            if (fingerprint is not null)
+            {
+                cacheKey = $"cbr|{fingerprint}|set:{setName}|rf:{refFilter?.Set}/{refFilter?.Metric}";
+                if (comparisonByRefCache.TryGetValue(cacheKey, out var cached))
+                {
+                    CatalogTelemetry.RecordCacheHit("comparison_by_ref");
+                    return cached;
+                }
+                CatalogTelemetry.RecordCacheMiss("comparison_by_ref");
+            }
+        }
+
         var comparison = new ComparisonByRef();
         var derivedGroups = new List<DerivedMetricGroup>();
-        var (includeTags, excludeTags) = await LoadTagsAsync(projectName, includeTagsStr, excludeTagsStr, cancellationToken);
-        comparison.MetricDefinitions = (await storageService.GetMetricsAsync(projectName, cancellationToken))
-            .ToDictionary(x => x.Name);
+
+        var tagsTask = LoadTagsAsync(projectName, includeTagsStr, excludeTagsStr, cancellationToken);
+        var metricsTask = storageService.GetMetricsAsync(projectName, cancellationToken);
+        var experimentTask = storageService.GetExperimentAsync(projectName, experimentName, cancellationToken: cancellationToken);
+        var baselineTask = TryGetProjectBaselineAsync(projectName, cancellationToken);
+        await Task.WhenAll(tagsTask, metricsTask, experimentTask, baselineTask);
+
+        var (includeTags, excludeTags) = tagsTask.Result;
+        comparison.MetricDefinitions = metricsTask.Result.ToDictionary(x => x.Name);
         var aggregateFunctions = new AggregateFunctionValidator(comparison.MetricDefinitions);
-        var experiment = await storageService.GetExperimentAsync(projectName, experimentName, cancellationToken: cancellationToken);
+        var experiment = experimentTask.Result;
         experiment.MetricDefinitions = comparison.MetricDefinitions;
         var refs = await ResolveRefFilterAsync(experiment, refFilter, cancellationToken);
 
         // get the project baseline
-        try
+        var baseline = baselineTask.Result;
+        if (baseline is not null)
         {
-            var baseline = await storageService.GetProjectBaselineAsync(projectName, cancellationToken);
+            var baselineSet = baseline.BaselineSet ?? baseline.LastSet;
             var baselineFiltered = baseline.Filter(includeTags, excludeTags, refs)?.ToList() ?? [];
+            var baselineSetResults = baselineFiltered.Where(result => result.Set == baselineSet).ToList();
             baseline.MetricDefinitions = comparison.MetricDefinitions;
             comparison.ProjectBaseline = new ComparisonByRefEntity
             {
                 Project = projectName,
                 Experiment = baseline.Name,
-                Set = baseline.BaselineSet ?? baseline.LastSet,
-                Results = baseline.AggregateSetByRef(baseline.BaselineSet ?? baseline.LastSet, baselineFiltered),
+                Set = baselineSet,
+                Results = string.IsNullOrEmpty(baselineSet)
+                    ? null
+                    : baseline.AggregatePreFilteredSetByRef(baselineSet, baselineSetResults),
             };
             AddDerivedGroupsByRef(
                 derivedGroups,
-                comparison.ProjectBaseline,
-                baselineFiltered);
+                comparison.ProjectBaseline.Results,
+                baselineSet,
+                baselineSetResults);
             aggregateFunctions.AddSet(
                 $"project baseline {projectName}/{baseline.Name}/{comparison.ProjectBaseline.Set}",
-                baselineFiltered.Where(result => result.Set == comparison.ProjectBaseline.Set),
+                baselineSetResults,
                 byRefOnly: true);
-        }
-        catch (Exception e)
-        {
-            logger.LogWarning(e, "Failed to get baseline experiment for project {projectName}.", projectName);
         }
 
         // get the experiment info
         var experimentFiltered = experiment.Filter(includeTags, excludeTags, refs)?.ToList() ?? [];
+        var filteredBySet = GroupBySet(experimentFiltered);
         experiment.MetricDefinitions = comparison.MetricDefinitions;
 
         // get the experiment baseline
@@ -359,20 +472,28 @@ public class ExperimentService(
         }
         else
         {
+            var expBaseSet = experiment.BaselineSet ?? experiment.FirstSet;
+            IReadOnlyList<Result> expBaseResults =
+                !string.IsNullOrEmpty(expBaseSet) && filteredBySet.TryGetValue(expBaseSet, out var bList)
+                    ? bList
+                    : Array.Empty<Result>();
             comparison.ExperimentBaseline = new ComparisonByRefEntity
             {
                 Project = projectName,
                 Experiment = experiment.Name,
-                Set = experiment.BaselineSet ?? experiment.FirstSet,
-                Results = experiment.AggregateSetByRef(experiment.BaselineSet ?? experiment.FirstSet, experimentFiltered),
+                Set = expBaseSet,
+                Results = string.IsNullOrEmpty(expBaseSet)
+                    ? null
+                    : experiment.AggregatePreFilteredSetByRef(expBaseSet, expBaseResults),
             };
             AddDerivedGroupsByRef(
                 derivedGroups,
-                comparison.ExperimentBaseline,
-                experimentFiltered);
+                comparison.ExperimentBaseline.Results,
+                expBaseSet,
+                expBaseResults);
             aggregateFunctions.AddSet(
                 $"experiment baseline {projectName}/{experiment.Name}/{comparison.ExperimentBaseline.Set}",
-                experimentFiltered.Where(result => result.Set == comparison.ExperimentBaseline.Set),
+                expBaseResults,
                 byRefOnly: true);
         }
 
@@ -380,35 +501,39 @@ public class ExperimentService(
         {
             var (targetExperiment, targetResults) = await LoadTargetAsync(
                 projectName, experiment, target, includeTags, excludeTags, comparison.MetricDefinitions, cancellationToken, refs);
+            var targetSetResults = targetResults.Where(result => result.Set == target.Set).ToList();
             comparison.ComparisonTarget = new ComparisonByRefEntity
             {
                 Project = target.Project,
                 Experiment = target.Experiment,
                 Set = target.Set,
-                Results = targetExperiment.AggregateSetByRef(target.Set, targetResults),
+                Results = targetExperiment.AggregatePreFilteredSetByRef(target.Set, targetSetResults),
             };
-            AddDerivedGroupsByRef(derivedGroups, comparison.ComparisonTarget, targetResults);
+            AddDerivedGroupsByRef(derivedGroups, comparison.ComparisonTarget.Results, target.Set, targetSetResults);
             aggregateFunctions.AddSet(
                 $"target {target.Project}/{target.Experiment}/{target.Set}",
-                targetResults.Where(result => result.Set == target.Set),
+                targetSetResults,
                 byRefOnly: true);
         }
 
         // get the set experiment
+        IReadOnlyList<Result> namedSetResults =
+            filteredBySet.TryGetValue(setName, out var sList) ? sList : Array.Empty<Result>();
         comparison.ExperimentSet = new ComparisonByRefEntity
         {
             Project = projectName,
             Experiment = experiment.Name,
             Set = setName,
-            Results = experiment.AggregateSetByRef(setName, experimentFiltered),
+            Results = experiment.AggregatePreFilteredSetByRef(setName, namedSetResults),
         };
         AddDerivedGroupsByRef(
             derivedGroups,
-            comparison.ExperimentSet,
-            experimentFiltered);
+            comparison.ExperimentSet.Results,
+            setName,
+            namedSetResults);
         aggregateFunctions.AddSet(
             $"{projectName}/{experiment.Name}/{setName}",
-            experimentFiltered.Where(result => result.Set == setName),
+            namedSetResults,
             byRefOnly: true);
 
         aggregateFunctions.Validate();
@@ -416,6 +541,12 @@ public class ExperimentService(
             derivedGroups,
             comparison.MetricDefinitions,
             cancellationToken);
+
+        if (cacheKey is not null)
+        {
+            comparisonByRefCache[cacheKey] = comparison;
+            TrimCacheIfNeeded(comparisonByRefCache, MaxCachedComparisons);
+        }
 
         return comparison;
     }
@@ -489,22 +620,23 @@ public class ExperimentService(
         CancellationToken cancellationToken = default,
         string? metricProject = null)
     {
-        // init
-        var metricDefinitions = (await storageService.GetMetricsAsync(metricProject ?? projectName, cancellationToken))
-            .ToDictionary(x => x.Name);
+        var metricsTask = storageService.GetMetricsAsync(metricProject ?? projectName, cancellationToken);
+        var experimentTask = storageService.GetExperimentAsync(projectName, experimentName, cancellationToken: cancellationToken);
+        var tagsTask = LoadTagsAsync(projectName, includeTagsStr, excludeTagsStr, cancellationToken);
+        var configTask = configFactory.GetAsync(cancellationToken);
+        await Task.WhenAll(metricsTask, experimentTask, tagsTask, configTask);
 
-        // get the experiment and filter the results
-        var experiment = await storageService.GetExperimentAsync(projectName, experimentName, cancellationToken: cancellationToken);
-        var (includeTags, excludeTags) = await LoadTagsAsync(projectName, includeTagsStr, excludeTagsStr, cancellationToken);
+        var metricDefinitions = metricsTask.Result.ToDictionary(x => x.Name);
+        var experiment = experimentTask.Result;
+        var (includeTags, excludeTags) = tagsTask.Result;
         var experimentFiltered = experiment.Filter(includeTags, excludeTags);
         experiment.MetricDefinitions = metricDefinitions;
 
-        // This experiment is request-local and is not aggregated again after this in-place reduction.
-        var results = experiment.AggregateSetByEachResult(setName, experimentFiltered)
+        var results = experiment.AggregateSetByEachResultReadOnly(setName, experimentFiltered)
             ?? Enumerable.Empty<Result>();
 
         // add the support docs
-        var config = await configFactory.GetAsync(cancellationToken);
+        var config = configTask.Result;
         if (!string.IsNullOrEmpty(config.PATH_TEMPLATE))
         {
             foreach (var result in results)
@@ -516,6 +648,52 @@ public class ExperimentService(
         }
 
         return results;
+    }
+
+    public async Task<IList<ChartResult>> GetNamedSetForChartAsync(
+        string projectName,
+        string experimentName,
+        string setName,
+        string includeTagsStr = "",
+        string excludeTagsStr = "",
+        CancellationToken cancellationToken = default,
+        string? metricProject = null)
+    {
+        var metricsTask = storageService.GetMetricsAsync(metricProject ?? projectName, cancellationToken);
+        var experimentTask = storageService.GetExperimentAsync(projectName, experimentName, cancellationToken: cancellationToken);
+        var tagsTask = LoadTagsAsync(projectName, includeTagsStr, excludeTagsStr, cancellationToken);
+        await Task.WhenAll(metricsTask, experimentTask, tagsTask);
+
+        var metricDefinitions = metricsTask.Result.ToDictionary(x => x.Name);
+        var experiment = experimentTask.Result;
+        var (includeTags, excludeTags) = tagsTask.Result;
+        var experimentFiltered = experiment.Filter(includeTags, excludeTags);
+        experiment.MetricDefinitions = metricDefinitions;
+
+        var results = experiment.AggregateSetByEachResultReadOnly(setName, experimentFiltered);
+        if (results is null) return Array.Empty<ChartResult>();
+
+        var chartResults = new List<ChartResult>();
+        foreach (var r in results)
+        {
+            Dictionary<string, ChartMetric>? chartMetrics = null;
+            if (r.Metrics is not null && r.Metrics.Count > 0)
+            {
+                chartMetrics = new Dictionary<string, ChartMetric>(r.Metrics.Count, StringComparer.Ordinal);
+                foreach (var (key, metric) in r.Metrics)
+                {
+                    chartMetrics[key] = new ChartMetric { Value = metric.Value };
+                }
+            }
+
+            chartResults.Add(new ChartResult
+            {
+                Ref = r.Ref,
+                Metrics = chartMetrics,
+                Annotations = string.IsNullOrEmpty(r.Ref) && r.Annotations is { Count: > 0 } ? r.Annotations : null,
+            });
+        }
+        return chartResults;
     }
 
     private static void AddDerivedGroup(

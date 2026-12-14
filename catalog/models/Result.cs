@@ -39,3 +39,21 @@ public class Result : StorageRecord
     [JsonProperty("runtime", NullValueHandling = NullValueHandling.Ignore)]
     public int? Runtime { get; set; }
 }
+
+public sealed class ChartResult
+{
+    [JsonProperty("ref", NullValueHandling = NullValueHandling.Ignore)]
+    public string? Ref { get; set; }
+
+    [JsonProperty("metrics", NullValueHandling = NullValueHandling.Ignore)]
+    public Dictionary<string, ChartMetric>? Metrics { get; set; }
+
+    [JsonProperty("annotations", NullValueHandling = NullValueHandling.Ignore)]
+    public List<Annotation>? Annotations { get; set; }
+}
+
+public sealed class ChartMetric
+{
+    [JsonProperty("value", NullValueHandling = NullValueHandling.Ignore)]
+    public decimal? Value { get; set; }
+}

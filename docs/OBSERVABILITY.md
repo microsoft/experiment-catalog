@@ -33,12 +33,24 @@ Availability error budget is 0.5% failed requests over a 30-day window.
 
 ## Current Instrumentation
 
-The catalog service uses OpenTelemetry with the Azure Monitor exporter:
+The catalog service uses OpenTelemetry with the Azure Monitor exporter and a
+custom `ExperimentCatalog` meter (`catalog/services/CatalogTelemetry.cs`):
 
 - `OpenTelemetry.Instrumentation.AspNetCore` for automatic HTTP tracing.
 - `OpenTelemetry.Instrumentation.Http` for outbound HTTP call tracing.
 - `Azure.Monitor.OpenTelemetry.Exporter` for export to Application Insights.
 - Configuration via `OPEN_TELEMETRY_CONNECTION_STRING` environment variable.
+- Custom OpenTelemetry meter `ExperimentCatalog` (always registered, exported when OpenTelemetry is configured):
+  - `catalog.http.request.duration` (histogram, `ms`): end-to-end API request duration tagged by `http.method`, `http.route`, `http.status_code`.
+  - `catalog.http.response.wire_bytes` (histogram, `By`): actual bytes written to the HTTP response stream (post-compression, `0` on `304 Not Modified`) tagged by `http.method`, `http.route`, `http.status_code`, `http.content_encoding`.
+  - `catalog.storage.rpc.duration` (histogram, `ms`): per-RPC Azure Blob Storage round-trip time via `StorageTelemetryPolicy` tagged by `storage.method`, `storage.status_code`.
+  - `catalog.storage.rpc.read_bytes` (histogram, `By`): bytes read from Azure Blob Storage per RPC.
+  - `catalog.storage.request.rpcs` (histogram): total storage RPCs issued per incoming HTTP request.
+  - `catalog.storage.request.read_bytes` (histogram, `By`): total storage bytes read per incoming HTTP request.
+  - `catalog.cache.lookups` (counter): in-memory ETag-validated cache hits and misses tagged by `cache.name` (`experiment`, `experiment_header`, `experiment_raw`, `metrics`, `links`, `tag`, `comparison`, `comparison_by_ref`) and `cache.result` (`hit`, `miss`).
+- Per-request diagnostic headers emitted on `/api/*` responses by `RequestTelemetryMiddleware`:
+  - `Server-Timing`: `total;dur=..., storage;dur=...;desc="rpcs=...,read=...B", cache;desc="hits=...,misses=..."`
+  - `X-Catalog-Storage-Rpcs`, `X-Catalog-Storage-Read-Bytes`, `X-Catalog-Storage-Ms`, `X-Catalog-Cache-Hits`
 
 ## Request-scoped custom aggregate coverage
 

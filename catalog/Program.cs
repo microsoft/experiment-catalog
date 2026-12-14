@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO.Compression;
 using System.Linq;
 using System.Threading.Tasks;
 using Catalog;
@@ -8,11 +9,14 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
+using Microsoft.Net.Http.Headers;
 using Microsoft.OpenApi;
 using Scalar.AspNetCore;
 using ModelContextProtocol;
@@ -73,6 +77,28 @@ builder.Services
     .WithRequestFilters(filters => filters.AddCallToolFilter(McpToolExceptionFilter.Create()));
 
 // add controllers with OpenAPI
+builder.Services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = true;
+    options.Providers.Add<BrotliCompressionProvider>();
+    options.Providers.Add<GzipCompressionProvider>();
+    options.MimeTypes = ResponseCompressionDefaults.MimeTypes.Concat(
+    [
+        "application/json",
+        "application/x-ndjson",
+        "application/ndjson",
+        "text/csv",
+    ]);
+});
+builder.Services.Configure<BrotliCompressionProviderOptions>(options =>
+{
+    options.Level = CompressionLevel.Fastest;
+});
+builder.Services.Configure<GzipCompressionProviderOptions>(options =>
+{
+    options.Level = CompressionLevel.Fastest;
+});
+
 builder.Services.AddControllers().AddNewtonsoftJson();
 builder.Services.AddOpenApi(options =>
 {
@@ -139,8 +165,25 @@ app.MapScalarApiReference();
 app.UseCors("default-policy");
 
 // add endpoints
+app.UseMiddleware<RequestTelemetryMiddleware>();
+app.UseResponseCompression();
+app.UseMiddleware<HttpCachingMiddleware>();
 app.UseDefaultFiles();
-app.UseStaticFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = ctx =>
+    {
+        var path = ctx.Context.Request.Path.Value ?? string.Empty;
+        if (path.StartsWith("/assets/", StringComparison.OrdinalIgnoreCase))
+        {
+            ctx.Context.Response.Headers[HeaderNames.CacheControl] = "public, max-age=31536000, immutable";
+        }
+        else if (path.EndsWith(".html", StringComparison.OrdinalIgnoreCase) || path == "/")
+        {
+            ctx.Context.Response.Headers[HeaderNames.CacheControl] = "no-cache";
+        }
+    }
+});
 app.UseRouting();
 app.UseMiddleware<HttpExceptionMiddleware>();
 

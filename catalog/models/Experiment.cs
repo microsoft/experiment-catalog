@@ -60,6 +60,30 @@ public class Experiment()
     [JsonIgnore]
     public Dictionary<string, object>? Metadata { get; set; }
 
+    public Experiment CloneShallow()
+    {
+        var copy = new Experiment
+        {
+            Name = this.Name,
+            Hypothesis = this.Hypothesis,
+            Results = this.Results,
+            Statistics = this.Statistics,
+            Baseline = this.Baseline,
+            Annotations = this.Annotations,
+            Emoji = this.Emoji,
+            Note = this.Note,
+            Created = this.Created,
+            Modified = this.Modified,
+            MetricDefinitions = this.MetricDefinitions,
+            Metadata = this.Metadata is not null ? new Dictionary<string, object>(this.Metadata) : null,
+        };
+        foreach (var hidden in this.HiddenSets)
+        {
+            copy.HiddenSets.Add(hidden);
+        }
+        return copy;
+    }
+
     public void ApplyStorageRecord(string line)
     {
         var result = JsonConvert.DeserializeObject<Result>(line);
@@ -356,13 +380,27 @@ public class Experiment()
 
     private Metric ReduceAsAverage(string key, MetricDefinition definition, List<Metric> metrics)
     {
-        var average = metrics.Average(x => x.Value);
-        var stdDev = metrics.StdDev(x => x.Value);
-        var values = metrics.Select(x => x.Value).OfType<decimal>().ToList();
-        decimal? normalized = definition.TryNormalize(average, out var x) ? x : null;
+        decimal sum = 0m;
+        int valueCount = 0;
+        decimal rangeMin = decimal.MaxValue;
+        decimal rangeMax = decimal.MinValue;
 
-        decimal? rangeMin = values.Count > 0 ? values.Min() : null;
-        decimal? rangeMax = values.Count > 0 ? values.Max() : null;
+        for (int i = 0; i < metrics.Count; i++)
+        {
+            var value = metrics[i].Value;
+            if (!value.HasValue) continue;
+            var v = value.Value;
+            sum += v;
+            valueCount++;
+            if (v < rangeMin) rangeMin = v;
+            if (v > rangeMax) rangeMax = v;
+        }
+
+        decimal? average = valueCount > 0 ? sum / valueCount : null;
+        var stdDev = valueCount > 0 ? metrics.StdDev(x => x.Value) : null;
+        decimal? normalized = definition.TryNormalize(average, out var x) ? x : null;
+        decimal? finalMin = valueCount > 0 ? rangeMin : null;
+        decimal? finalMax = valueCount > 0 ? rangeMax : null;
 
         return new Metric
         {
@@ -373,9 +411,9 @@ public class Experiment()
             CoefficientOfVariation = average.HasValue && average.Value != 0 && stdDev.HasValue
                 ? stdDev.Value / Math.Abs(average.Value)
                 : null,
-            Range = rangeMin.HasValue && rangeMax.HasValue ? rangeMax.Value - rangeMin.Value : null,
-            RangeMin = rangeMin,
-            RangeMax = rangeMax,
+            Range = finalMin.HasValue && finalMax.HasValue ? finalMax.Value - finalMin.Value : null,
+            RangeMin = finalMin,
+            RangeMax = finalMax,
         };
     }
 
@@ -434,56 +472,75 @@ public class Experiment()
 
     private Result Aggregate(IEnumerable<Result> from, bool includeAnnotationsWithRef)
     {
-        var source = from.ToList();
+        var source = from as IReadOnlyList<Result> ?? from.ToList();
         var result = new Result();
         DateTime first = DateTime.MaxValue;
         DateTime last = DateTime.MinValue;
-        var annotations = new List<Annotation>();
+        List<Annotation>? annotations = null;
 
-        var metrics = new Dictionary<string, List<Metric>>();
-        foreach (var r in source)
+        var metrics = new Dictionary<string, List<Metric>>(StringComparer.Ordinal);
+        var metricRefs = new Dictionary<string, List<(Metric Metric, string Ref)>>(StringComparer.Ordinal);
+        for (int i = 0; i < source.Count; i++)
         {
-            if (r.Annotations is not null
+            var r = source[i];
+            if (r.Annotations is not null && r.Annotations.Count > 0
                 && (includeAnnotationsWithRef || string.IsNullOrEmpty(r.Ref)))
             {
+                annotations ??= new List<Annotation>();
                 annotations.AddRange(r.Annotations);
             }
-            if (r.Metrics is null) continue;
-            var hasMetric = false;
+            if (r.Metrics is null || r.Metrics.Count == 0) continue;
+            var hasRef = !string.IsNullOrEmpty(r.Ref);
             foreach (var (key, metric) in r.Metrics)
             {
-                if (!metrics.ContainsKey(key)) metrics[key] = [];
-                metrics[key].Add(metric);
-                hasMetric = true;
+                if (!metrics.TryGetValue(key, out var list))
+                {
+                    list = new List<Metric>();
+                    metrics[key] = list;
+                }
+                list.Add(metric);
+                if (hasRef)
+                {
+                    if (!metricRefs.TryGetValue(key, out var refList))
+                    {
+                        refList = new List<(Metric, string)>();
+                        metricRefs[key] = refList;
+                    }
+                    refList.Add((metric, r.Ref!));
+                }
             }
-            if (hasMetric)
-            {
-                if (r.Created < first) first = r.Created;
-                if (r.Created > last) last = r.Created;
-            }
+            if (r.Created < first) first = r.Created;
+            if (r.Created > last) last = r.Created;
         }
 
-        result.Metrics = metrics.ToDictionary(
-            x => x.Key,
-            x =>
+        var reducedMetrics = new Dictionary<string, Metric>(metrics.Count, StringComparer.Ordinal);
+        var distinctRefs = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (key, list) in metrics)
+        {
+            var metric = this.Reduce(key, list, source, out var aggregateFunction);
+            metric.AggregateFunction = aggregateFunction;
+            distinctRefs.Clear();
+            if (metricRefs.TryGetValue(key, out var refEntries))
             {
-                var metric = this.Reduce(x.Key, x.Value, source, out var aggregateFunction);
-                metric.AggregateFunction = aggregateFunction;
-                metric.UniqueRefs = source
-                    .Where(result =>
-                        !string.IsNullOrEmpty(result.Ref) &&
-                        result.Metrics?.TryGetValue(x.Key, out var sourceMetric) == true &&
-                        ContributesToAggregate(sourceMetric, aggregateFunction))
-                    .Select(result => result.Ref)
-                    .Distinct(StringComparer.Ordinal)
-                    .Count();
-                return metric;
-            });
+                for (int i = 0; i < refEntries.Count; i++)
+                {
+                    var entry = refEntries[i];
+                    if (ContributesToAggregate(entry.Metric, aggregateFunction))
+                    {
+                        distinctRefs.Add(entry.Ref);
+                    }
+                }
+            }
+            metric.UniqueRefs = distinctRefs.Count;
+            reducedMetrics[key] = metric;
+        }
 
-        if (annotations.Count > 0)
+        result.Metrics = reducedMetrics;
+        if (annotations is { Count: > 0 })
         {
             result.Annotations = annotations;
         }
+        result.Created = last != DateTime.MinValue ? last : DateTime.UnixEpoch;
         result.Runtime = (int)(last - first).TotalSeconds;
         return result;
     }
@@ -507,16 +564,48 @@ public class Experiment()
             _ => true,
         };
 
+    internal Result AggregatePreFilteredSet(string set, IReadOnlyList<Result> setResults)
+    {
+        var result = this.Aggregate(setResults, false);
+        result.Set = set;
+        return result;
+    }
+
+    internal IDictionary<string, Result> AggregatePreFilteredSetByRef(string set, IReadOnlyList<Result> setResults)
+    {
+        var byRef = new Dictionary<string, List<Result>>(StringComparer.Ordinal);
+        for (int i = 0; i < setResults.Count; i++)
+        {
+            var r = setResults[i];
+            if (string.IsNullOrEmpty(r.Ref)) continue;
+            if (!byRef.TryGetValue(r.Ref, out var group))
+            {
+                group = new List<Result>(4);
+                byRef[r.Ref] = group;
+            }
+            group.Add(r);
+        }
+
+        var output = new Dictionary<string, Result>(byRef.Count, StringComparer.Ordinal);
+        foreach (var (refKey, group) in byRef)
+        {
+            var result = this.Aggregate(group, true);
+            result.Ref = refKey;
+            result.Set = set;
+            output.Add(refKey, result);
+        }
+
+        return output;
+    }
+
     public Result? AggregateSet(string? set, IEnumerable<Result>? results = null)
     {
         if (string.IsNullOrEmpty(set)) return null;
         results ??= this.Results;
         if (results is null) return null;
 
-        var filtered = results.Where(x => x.Set == set);
-        var result = this.Aggregate(filtered, false);
-        result.Set = set;
-        return result;
+        var filtered = results.Where(x => x.Set == set).ToList();
+        return AggregatePreFilteredSet(set, filtered);
     }
 
     public IDictionary<string, Result>? AggregateSetByRef(string? set, IEnumerable<Result>? results = null)
@@ -525,17 +614,8 @@ public class Experiment()
         results ??= this.Results;
         if (results is null) return null;
 
-        var output = new Dictionary<string, Result>();
-        var filtered = results.Where(x => x.Set == set && !string.IsNullOrEmpty(x.Ref));
-        foreach (var group in filtered.GroupBy(x => x.Ref))
-        {
-            var result = this.Aggregate(group, true);
-            result.Ref = group.Key;
-            result.Set = set;
-            output.Add(group.Key!, result);
-        }
-
-        return output;
+        var filtered = results.Where(x => x.Set == set && !string.IsNullOrEmpty(x.Ref)).ToList();
+        return AggregatePreFilteredSetByRef(set, filtered);
     }
 
     public IEnumerable<Result> AggregateAllSets(IEnumerable<Result>? results = null)
@@ -544,44 +624,102 @@ public class Experiment()
         results ??= this.Results;
         if (results is null) return output;
 
+        var bySet = new Dictionary<string, List<Result>>(StringComparer.Ordinal);
+        foreach (var r in results)
+        {
+            if (string.IsNullOrEmpty(r.Set) || HiddenSets.Contains(r.Set)) continue;
+            if (!bySet.TryGetValue(r.Set, out var list))
+            {
+                list = new List<Result>();
+                bySet[r.Set] = list;
+            }
+            list.Add(r);
+        }
+
         foreach (var set in this.Sets)
         {
-            var result = this.AggregateSet(set, results);
-            if (result is not null) output.Add(result);
+            var setResults = bySet.TryGetValue(set, out var list) ? (IReadOnlyList<Result>)list : Array.Empty<Result>();
+            output.Add(AggregatePreFilteredSet(set, setResults));
         }
 
         return output;
     }
 
-    /// <summary>
-    /// Reduces matching iteration metrics in place and returns the original results.
-    /// </summary>
-    /// <remarks>
-    /// This avoids copying large result sets. Callers must not reuse the input for further aggregation.
-    /// </remarks>
     public IEnumerable<Result>? AggregateSetByEachResult(string? set, IEnumerable<Result>? results = null)
+    {
+        return AggregateSetByEachResultCore(set, results, mutateInPlace: true);
+    }
+
+    /// <summary>
+    /// Returns reduced copies of matching iteration results without mutating the underlying cached results.
+    /// </summary>
+    internal IEnumerable<Result>? AggregateSetByEachResultReadOnly(string? set, IEnumerable<Result>? results = null)
+    {
+        return AggregateSetByEachResultCore(set, results, mutateInPlace: false);
+    }
+
+    private IEnumerable<Result>? AggregateSetByEachResultCore(string? set, IEnumerable<Result>? results, bool mutateInPlace)
     {
         if (string.IsNullOrEmpty(set)) return null;
         results ??= this.Results;
         if (results is null) return null;
 
-        var filtered = results.Where(x => x.Set == set);
-        foreach (var result in filtered)
+        var output = new List<Result>();
+        var singleMetric = new List<Metric>(1) { null! };
+        var singleResult = new List<Result>(1) { null! };
+
+        foreach (var result in results)
         {
-            if (result.Metrics is null) continue;
-            foreach (var metric in result.Metrics)
+            if (result.Set != set) continue;
+
+            if (mutateInPlace)
             {
-                var reduced = this.Reduce(
-                    metric.Key,
-                    new List<Metric> { metric.Value },
-                    new List<Result> { result },
-                    out var aggregateFunction);
-                reduced.AggregateFunction = aggregateFunction;
-                result.Metrics[metric.Key] = reduced;
+                if (result.Metrics is not null)
+                {
+                    singleResult[0] = result;
+                    foreach (var key in result.Metrics.Keys.ToList())
+                    {
+                        singleMetric[0] = result.Metrics[key];
+                        var reduced = this.Reduce(key, singleMetric, singleResult, out var aggregateFunction);
+                        reduced.AggregateFunction = aggregateFunction;
+                        result.Metrics[key] = reduced;
+                    }
+                }
+                output.Add(result);
+                continue;
             }
+
+            Dictionary<string, Metric>? reducedMetrics = null;
+            if (result.Metrics is not null)
+            {
+                reducedMetrics = new Dictionary<string, Metric>(result.Metrics.Count, StringComparer.Ordinal);
+                singleResult[0] = result;
+                foreach (var (key, value) in result.Metrics)
+                {
+                    singleMetric[0] = value;
+                    var reduced = this.Reduce(key, singleMetric, singleResult, out var aggregateFunction);
+                    reduced.AggregateFunction = aggregateFunction;
+                    reducedMetrics[key] = reduced;
+                }
+            }
+
+            output.Add(new Result
+            {
+                X = result.X,
+                Ref = result.Ref,
+                Set = result.Set,
+                GroundTruthUri = result.GroundTruthUri,
+                InferenceUri = result.InferenceUri,
+                EvaluationUri = result.EvaluationUri,
+                Metrics = reducedMetrics,
+                Annotations = result.Annotations,
+                PolicyResults = result.PolicyResults,
+                Created = result.Created,
+                Runtime = result.Runtime,
+            });
         }
 
-        return filtered;
+        return output;
     }
 
 # pragma warning disable S3776 // Cognitive Complexity of this method is not too high
@@ -593,8 +731,33 @@ public class Experiment()
         var results = refs is null
             ? this.Results
             : this.Results?.Where(x => x.Ref is not null && refs.Contains(x.Ref));
-        var hasIncludeTags = includeTags is not null && includeTags.Any();
-        var hasExcludeTags = excludeTags is not null && excludeTags.Any();
+
+        HashSet<string>? includeRefs = null;
+        var hasIncludeTags = false;
+        if (includeTags is not null)
+        {
+            foreach (var tag in includeTags)
+            {
+                hasIncludeTags = true;
+                if (tag.Refs is null || tag.Refs.Count == 0) continue;
+                includeRefs ??= new HashSet<string>(StringComparer.Ordinal);
+                foreach (var r in tag.Refs) includeRefs.Add(r);
+            }
+        }
+
+        HashSet<string>? excludeRefs = null;
+        var hasExcludeTags = false;
+        if (excludeTags is not null)
+        {
+            foreach (var tag in excludeTags)
+            {
+                hasExcludeTags = true;
+                if (tag.Refs is null || tag.Refs.Count == 0) continue;
+                excludeRefs ??= new HashSet<string>(StringComparer.Ordinal);
+                foreach (var r in tag.Refs) excludeRefs.Add(r);
+            }
+        }
+
         if (!hasIncludeTags && !hasExcludeTags) return results;
         return results?
             .Where(x =>
@@ -603,22 +766,8 @@ public class Experiment()
                 var hasMetrics = x.Metrics is not null && x.Metrics.Count > 0;
                 if (x.Ref is null && hasAnnotations && !hasMetrics) return true;
                 if (x.Ref is null) return !hasIncludeTags;
-                if (hasExcludeTags)
-                {
-                    foreach (var tag in excludeTags!)
-                    {
-                        if (tag.Refs is not null && tag.Refs.Contains(x.Ref)) return false;
-                    }
-                }
-                if (hasIncludeTags)
-                {
-                    foreach (var tag in includeTags!)
-                    {
-                        if (tag.Refs is not null && tag.Refs.Contains(x.Ref)) return true;
-                    }
-                }
-                if (hasIncludeTags) return false;
-                if (hasExcludeTags) return true;
+                if (excludeRefs is not null && excludeRefs.Contains(x.Ref)) return false;
+                if (hasIncludeTags) return includeRefs is not null && includeRefs.Contains(x.Ref);
                 return true;
             });
     }

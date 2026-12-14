@@ -49,13 +49,15 @@
     try {
       loadingState = "loading";
 
-      // Get metric definitions from comparison
-      const loadedComparison = await getComparison(project.name, experiment.name, undefined, config.comparison_target, config.ref_filter);
+      // Fetch comparison metadata and set list in parallel
+      const [loadedComparison, allSets] = await Promise.all([
+        getComparison(project.name, experiment.name, undefined, config.comparison_target, config.ref_filter),
+        getSets(project.name, experiment.name),
+      ]);
       comparison = loadedComparison;
       metricDefinitions = loadedComparison.metric_definitions ?? {};
 
       // Get ordered set list: project baseline, active comparison, then remaining sets
-      const allSets = await getSets(project.name, experiment.name);
       availableSets = allSets;
       const projBaseline = comparison.project_baseline;
       const expBaseline = comparison.experiment_baseline;
@@ -64,6 +66,15 @@
       setOrder = [];
       resultsBySet = new Map();
       annotationsBySet = new Map();
+
+      interface FetchSpec {
+        label: string;
+        projectName: string;
+        experimentName: string;
+        setName: string;
+        definitionProject?: string;
+      }
+      const fetchSpecs: FetchSpec[] = [];
 
       // Determine if project and experiment baselines point to the same set
       const sameBaseline =
@@ -78,35 +89,35 @@
         // Single entry for both baselines
         const label = `baseline: ${projBaseline!.set}`;
         setOrder.push(label);
-        const results = await getSetResults(
-          projBaseline!.project,
-          projBaseline!.experiment,
-          projBaseline!.set!,
-        );
-        resultsBySet.set(label, results);
+        fetchSpecs.push({
+          label,
+          projectName: projBaseline!.project,
+          experimentName: projBaseline!.experiment,
+          setName: projBaseline!.set!,
+        });
       } else {
         // Fetch project baseline (may be from a different experiment)
         if (projBaseline?.set) {
           const label = `project-baseline: ${projBaseline.set}`;
           setOrder.push(label);
-          const results = await getSetResults(
-            projBaseline.project,
-            projBaseline.experiment,
-            projBaseline.set,
-          );
-          resultsBySet.set(label, results);
+          fetchSpecs.push({
+            label,
+            projectName: projBaseline.project,
+            experimentName: projBaseline.experiment,
+            setName: projBaseline.set,
+          });
         }
 
         // Fetch experiment baseline
         if (!target && expBaseline?.set) {
           const label = `experiment-baseline: ${expBaseline.set}`;
           setOrder.push(label);
-          const results = await getSetResults(
-            expBaseline.project,
-            expBaseline.experiment,
-            expBaseline.set,
-          );
-          resultsBySet.set(label, results);
+          fetchSpecs.push({
+            label,
+            projectName: expBaseline.project,
+            experimentName: expBaseline.experiment,
+            setName: expBaseline.set,
+          });
         }
       }
 
@@ -114,10 +125,13 @@
         const setName = target.set;
         const label = `comparison-target: ${target.project}/${target.experiment}/${setName}`;
         setOrder.push(label);
-        resultsBySet.set(label, await getSetResults(
-          target.project, target.experiment, setName,
-          target.project === project.name ? undefined : project.name,
-        ));
+        fetchSpecs.push({
+          label,
+          projectName: target.project,
+          experimentName: target.experiment,
+          setName,
+          definitionProject: target.project === project.name ? undefined : project.name,
+        });
       }
 
       // Add remaining sets (skip any that are already shown as a baseline)
@@ -134,21 +148,28 @@
       for (const s of allSets) {
         if (!baselineSets.has(s)) {
           setOrder.push(s);
+          fetchSpecs.push({
+            label: s,
+            projectName: project.name,
+            experimentName: experiment.name,
+            setName: s,
+          });
         }
       }
 
-      // Fetch results for non-baseline sets in parallel
-      const fetches = setOrder
-        .filter((label) => !resultsBySet.has(label))
-        .map(async (setName) => {
+      // Fetch all baseline, target, and set results in parallel using compact chart projection
+      await Promise.all(
+        fetchSpecs.map(async (spec) => {
           const results = await getSetResults(
-            project.name,
-            experiment.name,
-            setName,
+            spec.projectName,
+            spec.experimentName,
+            spec.setName,
+            spec.definitionProject,
+            "chart",
           );
-          resultsBySet.set(setName, results);
-        });
-      await Promise.all(fetches);
+          resultsBySet.set(spec.label, results);
+        }),
+      );
 
       for (const [label, results] of resultsBySet) {
         annotationsBySet.set(label, extractAnnotations(results));

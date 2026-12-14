@@ -73,20 +73,55 @@ export function getLoginUrl(returnUrl: string): string {
 
 // ── Fetch helper ────────────────────────────────────────────────────────────
 
-async function fetchJson<T>(path: string): Promise<T> {
-    const response = await fetch(url(path), { credentials: "include" });
-    if (response.status === 401) {
-        // Clear stale cookie and redirect to login
-        document.cookie =
-            "auth_not_required=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/";
-        const returnUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-        window.location.href = getLoginUrl(returnUrl);
-        throw new Error("Authentication required");
+const inflightGets = new Map<string, Promise<unknown>>();
+
+async function fetchJson<T>(path: string, headers?: Record<string, string>): Promise<T> {
+    const fullUrl = url(path);
+    const cacheKey = headers ? `${fullUrl}\0${JSON.stringify(headers)}` : fullUrl;
+    const existing = inflightGets.get(cacheKey);
+    if (existing) {
+        return existing as Promise<T>;
     }
-    if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+
+    const request = (async (): Promise<T> => {
+        const response = await fetch(fullUrl, {
+            credentials: "include",
+            ...(headers ? { headers } : {}),
+        });
+        if (response.status === 401) {
+            // Clear stale cookie and redirect to login
+            document.cookie =
+                "auth_not_required=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/";
+            const returnUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+            window.location.href = getLoginUrl(returnUrl);
+            throw new Error("Authentication required");
+        }
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        }
+        return response.json() as Promise<T>;
+    })();
+
+    inflightGets.set(cacheKey, request);
+    try {
+        return await request;
+    } finally {
+        if (inflightGets.get(cacheKey) === request) {
+            inflightGets.delete(cacheKey);
+        }
     }
-    return response.json() as Promise<T>;
+}
+
+async function mutate(path: string, init: RequestInit): Promise<Response> {
+    inflightGets.clear();
+    try {
+        return await fetch(url(path), {
+            credentials: "include",
+            ...init,
+        });
+    } finally {
+        inflightGets.clear();
+    }
 }
 
 // ── Projects ────────────────────────────────────────────────────────────────
@@ -104,11 +139,10 @@ export async function getProjectLinks(projectName: string): Promise<CustomLink[]
 }
 
 export async function createProject(name: string): Promise<Response> {
-    return fetch(url("/api/projects"), {
+    return mutate("/api/projects", {
         method: "POST",
         headers: JSON_HEADERS,
         body: JSON.stringify({ name }),
-        credentials: "include",
     });
 }
 
@@ -122,11 +156,10 @@ export async function updateProjectDisplay(
     projectName: string,
     display: ProjectDisplayUpdate,
 ): Promise<Response> {
-    return fetch(url(`/api/projects/${encodeURIComponent(projectName)}/display`), {
+    return mutate(`/api/projects/${encodeURIComponent(projectName)}/display`, {
         method: "PUT",
         headers: JSON_HEADERS,
         body: JSON.stringify(display),
-        credentials: "include",
     });
 }
 
@@ -154,11 +187,10 @@ export async function createExperiment(
     name: string,
     hypothesis: string,
 ): Promise<Response> {
-    return fetch(url(`/api/projects/${projectName}/experiments`), {
+    return mutate(`/api/projects/${projectName}/experiments`, {
         method: "POST",
         headers: JSON_HEADERS,
         body: JSON.stringify({ name, hypothesis }),
-        credentials: "include",
     });
 }
 
@@ -168,13 +200,12 @@ export async function updateExperimentDisplay(
     emoji: string | null,
     note: string | null,
 ): Promise<Response> {
-    return fetch(
-        url(`/api/projects/${encodeURIComponent(projectName)}/experiments/${encodeURIComponent(experimentName)}/display`),
+    return mutate(
+        `/api/projects/${encodeURIComponent(projectName)}/experiments/${encodeURIComponent(experimentName)}/display`,
         {
             method: "PUT",
             headers: JSON_HEADERS,
             body: JSON.stringify({ emoji, note }),
-            credentials: "include",
         },
     );
 }
@@ -241,9 +272,71 @@ export async function getComparisonByRef(
     const qs = comparisonQuery(tagFilters, target, refFilter);
     const comparison = await fetchJson<ComparisonByRef>(
         `/api/projects/${projectName}/experiments/${experimentName}/sets/${setName}/compare-by-ref${qs}`,
+        { "X-Catalog-Fields": "compact" },
     );
+    hydrateCompactComparisonByRef(comparison);
     assertComparisonTarget(target, comparison.comparison_target);
     return comparison;
+}
+
+function hydrateCompactComparisonByRef(comparison: ComparisonByRef): void {
+    const defs = comparison.metric_definitions ?? {};
+    const entities = [
+        comparison.project_baseline,
+        comparison.experiment_baseline,
+        comparison.comparison_target,
+        comparison.experiment_set,
+    ];
+    for (const entity of entities) {
+        if (!entity?.results) continue;
+        for (const [refKey, result] of Object.entries(entity.results)) {
+            if (!result) continue;
+            if (result.ref === undefined) result.ref = refKey;
+            if (result.set === undefined && entity.set) result.set = entity.set;
+            if (!result.metrics) continue;
+            for (const [metricName, metric] of Object.entries(result.metrics)) {
+                if (!metric) continue;
+                const def = defs[metricName];
+                if (metric.unique_refs === undefined && metric.count !== undefined) {
+                    metric.unique_refs = 1;
+                }
+                if (
+                    metric.aggregate_function === undefined &&
+                    def?.aggregate_function &&
+                    def.aggregate_function !== "Default"
+                ) {
+                    metric.aggregate_function = def.aggregate_function;
+                }
+                if (
+                    metric.normalized === undefined &&
+                    metric.value !== undefined &&
+                    def &&
+                    def.min != null &&
+                    def.max != null &&
+                    def.min !== def.max
+                ) {
+                    metric.normalized = def.max > def.min
+                        ? (metric.value - def.min) / (def.max - def.min)
+                        : (def.min - metric.value) / (def.min - def.max);
+                }
+                if (
+                    metric.coefficient_of_variation === undefined &&
+                    metric.std_dev !== undefined &&
+                    metric.value !== undefined &&
+                    metric.value !== 0
+                ) {
+                    metric.coefficient_of_variation = metric.std_dev / Math.abs(metric.value);
+                }
+                if (
+                    metric.range === undefined &&
+                    metric.range_min !== undefined &&
+                    metric.range_max !== undefined
+                ) {
+                    metric.range = metric.range_max - metric.range_min;
+                }
+            }
+        }
+    }
 }
 
 function assertComparisonTarget(
@@ -288,12 +381,12 @@ export async function hideSet(
     experimentName: string,
     setName: string,
 ): Promise<Response> {
-    return fetch(url(
+    return mutate(
         `/api/projects/${encodeURIComponent(projectName)}/experiments/${encodeURIComponent(experimentName)}/sets/${encodeURIComponent(setName)}/hidden`,
-    ), {
-        method: "PUT",
-        credentials: "include",
-    });
+        {
+            method: "PUT",
+        },
+    );
 }
 
 export async function getSetResults(
@@ -301,8 +394,16 @@ export async function getSetResults(
     experimentName: string,
     setName: string,
     definitionProject?: string,
+    fields?: "chart",
 ): Promise<Result[]> {
-    const qs = definitionProject ? `?metric-project=${encodeURIComponent(definitionProject)}` : "";
+    const parts: string[] = [];
+    if (definitionProject) {
+        parts.push(`metric-project=${encodeURIComponent(definitionProject)}`);
+    }
+    if (fields) {
+        parts.push(`fields=${encodeURIComponent(fields)}`);
+    }
+    const qs = parts.length > 0 ? `?${parts.join("&")}` : "";
     return fetchJson<Result[]>(
         `/api/projects/${projectName}/experiments/${experimentName}/sets/${setName}${qs}`,
     );
@@ -314,14 +415,11 @@ export async function useProjectBaseline(
     projectName: string,
     experimentName: string,
 ): Promise<Response> {
-    return fetch(
-        url(
-            `/api/projects/${projectName}/experiments/${experimentName}/sets/:project/baseline`,
-        ),
+    return mutate(
+        `/api/projects/${projectName}/experiments/${experimentName}/sets/:project/baseline`,
         {
             method: "PATCH",
             headers: JSON_HEADERS,
-            credentials: "include",
         },
     );
 }
@@ -330,14 +428,11 @@ export async function setAsProjectBaseline(
     projectName: string,
     experimentName: string,
 ): Promise<Response> {
-    return fetch(
-        url(
-            `/api/projects/${projectName}/experiments/${experimentName}/baseline`,
-        ),
+    return mutate(
+        `/api/projects/${projectName}/experiments/${experimentName}/baseline`,
         {
             method: "PATCH",
             headers: JSON_HEADERS,
-            credentials: "include",
         },
     );
 }
@@ -347,14 +442,11 @@ export async function setAsExperimentBaseline(
     experimentName: string,
     setName: string,
 ): Promise<Response> {
-    return fetch(
-        url(
-            `/api/projects/${projectName}/experiments/${experimentName}/sets/${setName}/baseline`,
-        ),
+    return mutate(
+        `/api/projects/${projectName}/experiments/${experimentName}/sets/${setName}/baseline`,
         {
             method: "PATCH",
             headers: JSON_HEADERS,
-            credentials: "include",
         },
     );
 }
@@ -365,14 +457,13 @@ export async function computeStatistics(
     projectName: string,
     experimentName: string,
 ): Promise<Response> {
-    return fetch(url("/api/analysis/statistics"), {
+    return mutate("/api/analysis/statistics", {
         method: "POST",
         headers: JSON_HEADERS,
         body: JSON.stringify({
             project: projectName,
             experiment: experimentName,
         }),
-        credentials: "include",
     });
 }
 
@@ -419,15 +510,12 @@ export async function addAnnotation(
     set: string,
     annotation: Annotation,
 ): Promise<Response> {
-    return fetch(
-        url(
-            `/api/projects/${projectName}/experiments/${experimentName}/results`,
-        ),
+    return mutate(
+        `/api/projects/${projectName}/experiments/${experimentName}/results`,
         {
             method: "POST",
             headers: JSON_HEADERS,
             body: JSON.stringify({ set, annotations: [annotation] }),
-            credentials: "include",
         },
     );
 }

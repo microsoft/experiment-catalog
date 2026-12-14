@@ -204,7 +204,8 @@ public class ExperimentsController : ControllerBase
         [FromQuery(Name = "compare-experiment"), ValidExperimentName] string? compareExperiment = null,
         [FromQuery(Name = "compare-set"), ValidName] string? compareSet = null,
         [FromQuery(Name = "ref-set"), ValidName] string? refSet = null,
-        [FromQuery(Name = "ref-metric")] string? refMetric = null)
+        [FromQuery(Name = "ref-metric")] string? refMetric = null,
+        [FromQuery(Name = "fields")] string? fields = null)
     {
         if (string.IsNullOrEmpty(projectName) || string.IsNullOrEmpty(experimentName) || string.IsNullOrEmpty(setName))
         {
@@ -226,11 +227,21 @@ public class ExperimentsController : ControllerBase
         var target = compareProject is null ? null : new ComparisonTarget(compareProject, compareExperiment!, compareSet!);
         var refFilter = refSet is null ? null : new RefFilter(refSet, refMetric!);
         var comparison = await experimentService.CompareByRefAsync(projectName, experimentName, setName, includeTagsStr, excludeTagsStr, cancellationToken, target, refFilter);
+
+        var requestedFields = !string.IsNullOrEmpty(fields)
+            ? fields
+            : Request.Headers["X-Catalog-Fields"].ToString();
+        Response.Headers["Vary"] = "X-Catalog-Fields";
+        if (string.Equals(requestedFields, "compact", System.StringComparison.OrdinalIgnoreCase))
+        {
+            return Ok(comparison.ToCompact());
+        }
+
         return Ok(comparison);
     }
 
     [HttpGet("{experimentName}/sets/{setName}")]
-    public async Task<ActionResult<Comparison>> GetNamedSet(
+    public async Task<IActionResult> GetNamedSet(
         [FromServices] ExperimentService experimentService,
         [FromRoute, Required, ValidName, ValidProjectName] string projectName,
         [FromRoute, Required, ValidName, ValidExperimentName] string experimentName,
@@ -238,8 +249,15 @@ public class ExperimentsController : ControllerBase
         CancellationToken cancellationToken,
         [FromQuery(Name = "include-tags")] string includeTagsStr = "",
         [FromQuery(Name = "exclude-tags")] string excludeTagsStr = "",
-        [FromQuery(Name = "metric-project"), ValidProjectName] string? metricProject = null)
+        [FromQuery(Name = "metric-project"), ValidProjectName] string? metricProject = null,
+        [FromQuery(Name = "fields")] string? fields = null)
     {
+        if (string.Equals(fields, "chart", System.StringComparison.OrdinalIgnoreCase))
+        {
+            var chartResults = await experimentService.GetNamedSetForChartAsync(projectName, experimentName, setName, includeTagsStr, excludeTagsStr, cancellationToken, metricProject);
+            return Ok(chartResults);
+        }
+
         var results = await experimentService.GetNamedSetAsync(projectName, experimentName, setName, includeTagsStr, excludeTagsStr, cancellationToken, metricProject);
         return Ok(results);
     }
