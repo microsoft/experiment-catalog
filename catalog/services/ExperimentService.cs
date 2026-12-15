@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -18,21 +17,6 @@ public class ExperimentService(
     IConfigFactory<IConfig> configFactory,
     IDerivedMetricService derivedMetricService)
 {
-    private const int MaxCachedComparisons = 128;
-    private readonly ConcurrentDictionary<string, Comparison> comparisonCache = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, ComparisonByRef> comparisonByRefCache = new(StringComparer.Ordinal);
-
-    private static void TrimCacheIfNeeded<TValue>(ConcurrentDictionary<string, TValue> cache, int maxEntries)
-    {
-        if (cache.Count <= maxEntries) return;
-        var toRemove = cache.Count - (maxEntries * 3 / 4);
-        foreach (var key in cache.Keys)
-        {
-            if (toRemove <= 0) break;
-            if (cache.TryRemove(key, out _)) toRemove--;
-        }
-    }
-
     private static Dictionary<string, List<Result>> GroupBySet(IEnumerable<Result>? results)
     {
         var map = new Dictionary<string, List<Result>>(StringComparer.Ordinal);
@@ -125,23 +109,6 @@ public class ExperimentService(
         RefFilter? refFilter = null)
     {
         var config = await configFactory.GetAsync(cancellationToken);
-
-        string? cacheKey = null;
-        if (storageService is IStorageETagProvider etagProvider)
-        {
-            var fingerprint = await etagProvider.TryGetComparisonFingerprintAsync(
-                projectName, experimentName, includeTagsStr, excludeTagsStr, target, cancellationToken);
-            if (fingerprint is not null)
-            {
-                cacheKey = $"cmp|{fingerprint}|rf:{refFilter?.Set}/{refFilter?.Metric}|cfg:{config.CALC_PVALUES_USING_X_SAMPLES}:{config.CONFIDENCE_LEVEL}:{config.MIN_ITERATIONS_TO_CALC_PVALUES}";
-                if (comparisonCache.TryGetValue(cacheKey, out var cachedComparison))
-                {
-                    CatalogTelemetry.RecordCacheHit("comparison");
-                    return cachedComparison;
-                }
-                CatalogTelemetry.RecordCacheMiss("comparison");
-            }
-        }
 
         var comparison = new Comparison();
         var derivedGroups = new List<DerivedMetricGroup>();
@@ -357,12 +324,6 @@ public class ExperimentService(
                 comparison.MetricDefinitions);
         }
 
-        if (cacheKey is not null)
-        {
-            comparisonCache[cacheKey] = comparison;
-            TrimCacheIfNeeded(comparisonCache, MaxCachedComparisons);
-        }
-
         return comparison;
     }
 
@@ -399,23 +360,6 @@ public class ExperimentService(
         ComparisonTarget? target = null,
         RefFilter? refFilter = null)
     {
-        string? cacheKey = null;
-        if (storageService is IStorageETagProvider etagProvider)
-        {
-            var fingerprint = await etagProvider.TryGetComparisonFingerprintAsync(
-                projectName, experimentName, includeTagsStr, excludeTagsStr, target, cancellationToken);
-            if (fingerprint is not null)
-            {
-                cacheKey = $"cbr|{fingerprint}|set:{setName}|rf:{refFilter?.Set}/{refFilter?.Metric}";
-                if (comparisonByRefCache.TryGetValue(cacheKey, out var cached))
-                {
-                    CatalogTelemetry.RecordCacheHit("comparison_by_ref");
-                    return cached;
-                }
-                CatalogTelemetry.RecordCacheMiss("comparison_by_ref");
-            }
-        }
-
         var comparison = new ComparisonByRef();
         var derivedGroups = new List<DerivedMetricGroup>();
 
@@ -542,12 +486,6 @@ public class ExperimentService(
             comparison.MetricDefinitions,
             cancellationToken);
 
-        if (cacheKey is not null)
-        {
-            comparisonByRefCache[cacheKey] = comparison;
-            TrimCacheIfNeeded(comparisonByRefCache, MaxCachedComparisons);
-        }
-
         return comparison;
     }
 
@@ -632,7 +570,8 @@ public class ExperimentService(
         var experimentFiltered = experiment.Filter(includeTags, excludeTags);
         experiment.MetricDefinitions = metricDefinitions;
 
-        var results = experiment.AggregateSetByEachResultReadOnly(setName, experimentFiltered)
+        // The freshly loaded experiment is not aggregated again after this reduction.
+        var results = experiment.AggregateSetByEachResult(setName, experimentFiltered)
             ?? Enumerable.Empty<Result>();
 
         // add the support docs
@@ -648,52 +587,6 @@ public class ExperimentService(
         }
 
         return results;
-    }
-
-    public async Task<IList<ChartResult>> GetNamedSetForChartAsync(
-        string projectName,
-        string experimentName,
-        string setName,
-        string includeTagsStr = "",
-        string excludeTagsStr = "",
-        CancellationToken cancellationToken = default,
-        string? metricProject = null)
-    {
-        var metricsTask = storageService.GetMetricsAsync(metricProject ?? projectName, cancellationToken);
-        var experimentTask = storageService.GetExperimentAsync(projectName, experimentName, cancellationToken: cancellationToken);
-        var tagsTask = LoadTagsAsync(projectName, includeTagsStr, excludeTagsStr, cancellationToken);
-        await Task.WhenAll(metricsTask, experimentTask, tagsTask);
-
-        var metricDefinitions = metricsTask.Result.ToDictionary(x => x.Name);
-        var experiment = experimentTask.Result;
-        var (includeTags, excludeTags) = tagsTask.Result;
-        var experimentFiltered = experiment.Filter(includeTags, excludeTags);
-        experiment.MetricDefinitions = metricDefinitions;
-
-        var results = experiment.AggregateSetByEachResultReadOnly(setName, experimentFiltered);
-        if (results is null) return Array.Empty<ChartResult>();
-
-        var chartResults = new List<ChartResult>();
-        foreach (var r in results)
-        {
-            Dictionary<string, ChartMetric>? chartMetrics = null;
-            if (r.Metrics is not null && r.Metrics.Count > 0)
-            {
-                chartMetrics = new Dictionary<string, ChartMetric>(r.Metrics.Count, StringComparer.Ordinal);
-                foreach (var (key, metric) in r.Metrics)
-                {
-                    chartMetrics[key] = new ChartMetric { Value = metric.Value };
-                }
-            }
-
-            chartResults.Add(new ChartResult
-            {
-                Ref = r.Ref,
-                Metrics = chartMetrics,
-                Annotations = string.IsNullOrEmpty(r.Ref) && r.Annotations is { Count: > 0 } ? r.Annotations : null,
-            });
-        }
-        return chartResults;
     }
 
     private static void AddDerivedGroup(

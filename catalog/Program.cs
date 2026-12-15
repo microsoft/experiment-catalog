@@ -167,7 +167,6 @@ app.UseCors("default-policy");
 // add endpoints
 app.UseMiddleware<RequestTelemetryMiddleware>();
 app.UseResponseCompression();
-app.UseMiddleware<HttpCachingMiddleware>();
 app.UseDefaultFiles();
 app.UseStaticFiles(new StaticFileOptions
 {

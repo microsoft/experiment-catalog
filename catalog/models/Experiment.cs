@@ -540,7 +540,6 @@ public class Experiment()
         {
             result.Annotations = annotations;
         }
-        result.Created = last != DateTime.MinValue ? last : DateTime.UnixEpoch;
         result.Runtime = (int)(last - first).TotalSeconds;
         return result;
     }
@@ -645,81 +644,34 @@ public class Experiment()
         return output;
     }
 
-    public IEnumerable<Result>? AggregateSetByEachResult(string? set, IEnumerable<Result>? results = null)
-    {
-        return AggregateSetByEachResultCore(set, results, mutateInPlace: true);
-    }
-
     /// <summary>
-    /// Returns reduced copies of matching iteration results without mutating the underlying cached results.
+    /// Reduces matching iteration metrics in place and returns the original results.
     /// </summary>
-    internal IEnumerable<Result>? AggregateSetByEachResultReadOnly(string? set, IEnumerable<Result>? results = null)
-    {
-        return AggregateSetByEachResultCore(set, results, mutateInPlace: false);
-    }
-
-    private IEnumerable<Result>? AggregateSetByEachResultCore(string? set, IEnumerable<Result>? results, bool mutateInPlace)
+    /// <remarks>
+    /// This avoids copying large result sets. Callers must not reuse the input for further aggregation.
+    /// </remarks>
+    public IEnumerable<Result>? AggregateSetByEachResult(string? set, IEnumerable<Result>? results = null)
     {
         if (string.IsNullOrEmpty(set)) return null;
         results ??= this.Results;
         if (results is null) return null;
 
-        var output = new List<Result>();
         var singleMetric = new List<Metric>(1) { null! };
         var singleResult = new List<Result>(1) { null! };
-
-        foreach (var result in results)
+        var filtered = results.Where(x => x.Set == set);
+        foreach (var result in filtered)
         {
-            if (result.Set != set) continue;
-
-            if (mutateInPlace)
+            if (result.Metrics is null) continue;
+            singleResult[0] = result;
+            foreach (var (key, value) in result.Metrics)
             {
-                if (result.Metrics is not null)
-                {
-                    singleResult[0] = result;
-                    foreach (var key in result.Metrics.Keys.ToList())
-                    {
-                        singleMetric[0] = result.Metrics[key];
-                        var reduced = this.Reduce(key, singleMetric, singleResult, out var aggregateFunction);
-                        reduced.AggregateFunction = aggregateFunction;
-                        result.Metrics[key] = reduced;
-                    }
-                }
-                output.Add(result);
-                continue;
+                singleMetric[0] = value;
+                var reduced = this.Reduce(key, singleMetric, singleResult, out var aggregateFunction);
+                reduced.AggregateFunction = aggregateFunction;
+                result.Metrics[key] = reduced;
             }
-
-            Dictionary<string, Metric>? reducedMetrics = null;
-            if (result.Metrics is not null)
-            {
-                reducedMetrics = new Dictionary<string, Metric>(result.Metrics.Count, StringComparer.Ordinal);
-                singleResult[0] = result;
-                foreach (var (key, value) in result.Metrics)
-                {
-                    singleMetric[0] = value;
-                    var reduced = this.Reduce(key, singleMetric, singleResult, out var aggregateFunction);
-                    reduced.AggregateFunction = aggregateFunction;
-                    reducedMetrics[key] = reduced;
-                }
-            }
-
-            output.Add(new Result
-            {
-                X = result.X,
-                Ref = result.Ref,
-                Set = result.Set,
-                GroundTruthUri = result.GroundTruthUri,
-                InferenceUri = result.InferenceUri,
-                EvaluationUri = result.EvaluationUri,
-                Metrics = reducedMetrics,
-                Annotations = result.Annotations,
-                PolicyResults = result.PolicyResults,
-                Created = result.Created,
-                Runtime = result.Runtime,
-            });
         }
-
-        return output;
+        return filtered;
     }
 
 # pragma warning disable S3776 // Cognitive Complexity of this method is not too high

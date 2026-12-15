@@ -157,7 +157,7 @@
         }
       }
 
-      // Fetch all baseline, target, and set results in parallel using compact chart projection
+      // Fetch all baseline, target, and set results in parallel.
       await Promise.all(
         fetchSpecs.map(async (spec) => {
           const results = await getSetResults(
@@ -165,7 +165,6 @@
             spec.experimentName,
             spec.setName,
             spec.definitionProject,
-            "chart",
           );
           resultsBySet.set(spec.label, results);
         }),

@@ -112,29 +112,26 @@ public sealed class RequestTelemetryContext
     public int CacheHits => Volatile.Read(ref cacheHits);
     public int CacheMisses => Volatile.Read(ref cacheMisses);
 
-    public Task<T> GetOrAddAsync<T>(string key, Func<Task<T>> factory)
+    public async Task<T> GetOrAddAsync<T>(string key, Func<Task<T>> factory)
     {
-        var lazy = (Lazy<Task<T>>)requestItems.GetOrAdd(
-            key,
-            _ => new Lazy<Task<T>>(factory, LazyThreadSafetyMode.ExecutionAndPublication));
-        var task = lazy.Value;
-        if (task.IsFaulted || task.IsCanceled)
+        var candidate = new Lazy<Task<T>>(factory, LazyThreadSafetyMode.ExecutionAndPublication);
+        var lazy = (Lazy<Task<T>>)requestItems.GetOrAdd(key, candidate);
+        if (ReferenceEquals(lazy, candidate))
+            CatalogTelemetry.RecordCacheMiss("container_properties");
+        else
+            CatalogTelemetry.RecordCacheHit("container_properties");
+        try
         {
-            requestItems.TryRemove(key, out _);
+            return await lazy.Value.ConfigureAwait(false);
         }
-        return task;
+        catch
+        {
+            requestItems.TryRemove(new KeyValuePair<string, object>(key, lazy));
+            throw;
+        }
     }
 
-    public void InvalidatePrefix(string prefix)
-    {
-        foreach (var key in requestItems.Keys)
-        {
-            if (key.StartsWith(prefix, StringComparison.Ordinal))
-            {
-                requestItems.TryRemove(key, out _);
-            }
-        }
-    }
+    public void Invalidate(string key) => requestItems.TryRemove(key, out _);
 
     public void AddStorageRpc(long readBytes, long writeBytes, double durationMs)
     {
@@ -155,16 +152,28 @@ public sealed class StorageTelemetryPolicy : HttpPipelinePolicy
     {
         var startedAt = Stopwatch.GetTimestamp();
         long writeBytes = GetRequestLength(message.Request);
-        ProcessNext(message, pipeline);
-        Record(message, startedAt, writeBytes);
+        try
+        {
+            ProcessNext(message, pipeline);
+        }
+        finally
+        {
+            Record(message, startedAt, writeBytes);
+        }
     }
 
     public override async ValueTask ProcessAsync(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline)
     {
         var startedAt = Stopwatch.GetTimestamp();
         long writeBytes = GetRequestLength(message.Request);
-        await ProcessNextAsync(message, pipeline).ConfigureAwait(false);
-        Record(message, startedAt, writeBytes);
+        try
+        {
+            await ProcessNextAsync(message, pipeline).ConfigureAwait(false);
+        }
+        finally
+        {
+            Record(message, startedAt, writeBytes);
+        }
     }
 
     private static long GetRequestLength(Request request)
@@ -204,6 +213,12 @@ public sealed class RequestTelemetryMiddleware(RequestDelegate next, ILogger<Req
 {
     public async Task InvokeAsync(HttpContext context)
     {
+        if (!context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase))
+        {
+            await next(context);
+            return;
+        }
+
         var startedAt = Stopwatch.GetTimestamp();
         var telemetry = new RequestTelemetryContext();
         using var scope = CatalogTelemetry.BeginRequestScope(telemetry);
@@ -237,7 +252,7 @@ public sealed class RequestTelemetryMiddleware(RequestDelegate next, ILogger<Req
             context.Response.Body = originalBody;
             var totalMs = Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
             var wireBytes = countingStream.BytesWritten;
-            var route = context.GetEndpoint()?.DisplayName ?? context.Request.Path.Value ?? "/";
+            var route = context.GetEndpoint()?.DisplayName ?? "unmatched";
 
             CatalogTelemetry.HttpRequestDurationMs.Record(totalMs,
                 new KeyValuePair<string, object?>("method", context.Request.Method),
@@ -249,9 +264,8 @@ public sealed class RequestTelemetryMiddleware(RequestDelegate next, ILogger<Req
             if (logger.IsEnabled(LogLevel.Debug))
             {
                 logger.LogDebug(
-                    "http.request.completed method={Method} path={Path} route={Route} status={Status} duration_ms={DurationMs:F2} wire_bytes={WireBytes} storage_rpcs={StorageRpcs} storage_read_bytes={StorageReadBytes} storage_ms={StorageMs:F2} cache_hits={CacheHits} cache_misses={CacheMisses}",
+                    "http.request.completed method={Method} route={Route} status={Status} duration_ms={DurationMs:F2} wire_bytes={WireBytes} storage_rpcs={StorageRpcs} storage_read_bytes={StorageReadBytes} storage_ms={StorageMs:F2} cache_hits={CacheHits} cache_misses={CacheMisses}",
                     context.Request.Method,
-                    context.Request.Path.Value,
                     route,
                     context.Response.StatusCode,
                     totalMs,

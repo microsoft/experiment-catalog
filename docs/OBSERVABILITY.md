@@ -34,23 +34,28 @@ Availability error budget is 0.5% failed requests over a 30-day window.
 ## Current Instrumentation
 
 The catalog service uses OpenTelemetry with the Azure Monitor exporter and a
-custom `ExperimentCatalog` meter (`catalog/services/CatalogTelemetry.cs`):
+custom `ExperimentCatalog.Catalog` meter (`catalog/services/CatalogTelemetry.cs`):
 
 - `OpenTelemetry.Instrumentation.AspNetCore` for automatic HTTP tracing.
 - `OpenTelemetry.Instrumentation.Http` for outbound HTTP call tracing.
 - `Azure.Monitor.OpenTelemetry.Exporter` for export to Application Insights.
 - Configuration via `OPEN_TELEMETRY_CONNECTION_STRING` environment variable.
-- Custom OpenTelemetry meter `ExperimentCatalog` (always registered, exported when OpenTelemetry is configured):
-  - `catalog.http.request.duration` (histogram, `ms`): end-to-end API request duration tagged by `http.method`, `http.route`, `http.status_code`.
-  - `catalog.http.response.wire_bytes` (histogram, `By`): actual bytes written to the HTTP response stream (post-compression, `0` on `304 Not Modified`) tagged by `http.method`, `http.route`, `http.status_code`, `http.content_encoding`.
-  - `catalog.storage.rpc.duration` (histogram, `ms`): per-RPC Azure Blob Storage round-trip time via `StorageTelemetryPolicy` tagged by `storage.method`, `storage.status_code`.
-  - `catalog.storage.rpc.read_bytes` (histogram, `By`): bytes read from Azure Blob Storage per RPC.
-  - `catalog.storage.request.rpcs` (histogram): total storage RPCs issued per incoming HTTP request.
-  - `catalog.storage.request.read_bytes` (histogram, `By`): total storage bytes read per incoming HTTP request.
-  - `catalog.cache.lookups` (counter): in-memory ETag-validated cache hits and misses tagged by `cache.name` (`experiment`, `experiment_header`, `experiment_raw`, `metrics`, `links`, `tag`, `comparison`, `comparison_by_ref`) and `cache.result` (`hit`, `miss`).
+- Custom OpenTelemetry meter `ExperimentCatalog.Catalog` (exported when OpenTelemetry is configured):
+  - `catalog.http.request.duration` (histogram, `ms`): end-to-end API duration, tagged by `method` and `status_code`.
+  - `catalog.http.response.wire_bytes` (histogram, `By`): response body bytes written after built-in compression, tagged by `method` and `status_code`. HTTP headers and transport framing are excluded.
+  - `catalog.storage.rpc.count` (counter, `{call}`) and `catalog.storage.rpc.duration` (histogram, `ms`): storage attempts and time through the Azure pipeline, tagged by `method` and `status_code`. Streaming body consumption can finish later.
+  - `catalog.storage.read_bytes` and `catalog.storage.write_bytes` (counters, `By`): response/request body lengths reported by the storage HTTP pipeline; these exclude HTTP headers and are not packet-level measurements.
+  - `catalog.cache.hits` and `catalog.cache.misses` (counters): request-local reuse, tagged by `kind=container_properties`. No parsed experiment, comparison, or compressed response cache is retained across requests.
 - Per-request diagnostic headers emitted on `/api/*` responses by `RequestTelemetryMiddleware`:
   - `Server-Timing`: `total;dur=..., storage;dur=...;desc="rpcs=...,read=...B", cache;desc="hits=...,misses=..."`
   - `X-Catalog-Storage-Rpcs`, `X-Catalog-Storage-Read-Bytes`, `X-Catalog-Storage-Ms`, `X-Catalog-Cache-Hits`
+- Headers describe work completed before the response starts; debug event
+  `http.request.completed` records final duration and response body bytes.
+  Storage duration sums RPC durations, so parallel calls can exceed wall time.
+- Container existence and properties share one lookup per request, including
+  concurrent readers. Writes invalidate that request's entry. Background work
+  without a request scope fetches fresh properties. Existing opt-in
+  `AZURE_STORAGE_CACHE_FOLDER` disk caching is unchanged.
 
 ## Request-scoped custom aggregate coverage
 

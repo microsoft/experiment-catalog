@@ -75,9 +75,9 @@ export function getLoginUrl(returnUrl: string): string {
 
 const inflightGets = new Map<string, Promise<unknown>>();
 
-async function fetchJson<T>(path: string, headers?: Record<string, string>): Promise<T> {
+async function fetchJson<T>(path: string): Promise<T> {
     const fullUrl = url(path);
-    const cacheKey = headers ? `${fullUrl}\0${JSON.stringify(headers)}` : fullUrl;
+    const cacheKey = fullUrl;
     const existing = inflightGets.get(cacheKey);
     if (existing) {
         return existing as Promise<T>;
@@ -86,7 +86,6 @@ async function fetchJson<T>(path: string, headers?: Record<string, string>): Pro
     const request = (async (): Promise<T> => {
         const response = await fetch(fullUrl, {
             credentials: "include",
-            ...(headers ? { headers } : {}),
         });
         if (response.status === 401) {
             // Clear stale cookie and redirect to login
@@ -272,71 +271,9 @@ export async function getComparisonByRef(
     const qs = comparisonQuery(tagFilters, target, refFilter);
     const comparison = await fetchJson<ComparisonByRef>(
         `/api/projects/${projectName}/experiments/${experimentName}/sets/${setName}/compare-by-ref${qs}`,
-        { "X-Catalog-Fields": "compact" },
     );
-    hydrateCompactComparisonByRef(comparison);
     assertComparisonTarget(target, comparison.comparison_target);
     return comparison;
-}
-
-function hydrateCompactComparisonByRef(comparison: ComparisonByRef): void {
-    const defs = comparison.metric_definitions ?? {};
-    const entities = [
-        comparison.project_baseline,
-        comparison.experiment_baseline,
-        comparison.comparison_target,
-        comparison.experiment_set,
-    ];
-    for (const entity of entities) {
-        if (!entity?.results) continue;
-        for (const [refKey, result] of Object.entries(entity.results)) {
-            if (!result) continue;
-            if (result.ref === undefined) result.ref = refKey;
-            if (result.set === undefined && entity.set) result.set = entity.set;
-            if (!result.metrics) continue;
-            for (const [metricName, metric] of Object.entries(result.metrics)) {
-                if (!metric) continue;
-                const def = defs[metricName];
-                if (metric.unique_refs === undefined && metric.count !== undefined) {
-                    metric.unique_refs = 1;
-                }
-                if (
-                    metric.aggregate_function === undefined &&
-                    def?.aggregate_function &&
-                    def.aggregate_function !== "Default"
-                ) {
-                    metric.aggregate_function = def.aggregate_function;
-                }
-                if (
-                    metric.normalized === undefined &&
-                    metric.value !== undefined &&
-                    def &&
-                    def.min != null &&
-                    def.max != null &&
-                    def.min !== def.max
-                ) {
-                    metric.normalized = def.max > def.min
-                        ? (metric.value - def.min) / (def.max - def.min)
-                        : (def.min - metric.value) / (def.min - def.max);
-                }
-                if (
-                    metric.coefficient_of_variation === undefined &&
-                    metric.std_dev !== undefined &&
-                    metric.value !== undefined &&
-                    metric.value !== 0
-                ) {
-                    metric.coefficient_of_variation = metric.std_dev / Math.abs(metric.value);
-                }
-                if (
-                    metric.range === undefined &&
-                    metric.range_min !== undefined &&
-                    metric.range_max !== undefined
-                ) {
-                    metric.range = metric.range_max - metric.range_min;
-                }
-            }
-        }
-    }
 }
 
 function assertComparisonTarget(
@@ -394,16 +331,8 @@ export async function getSetResults(
     experimentName: string,
     setName: string,
     definitionProject?: string,
-    fields?: "chart",
 ): Promise<Result[]> {
-    const parts: string[] = [];
-    if (definitionProject) {
-        parts.push(`metric-project=${encodeURIComponent(definitionProject)}`);
-    }
-    if (fields) {
-        parts.push(`fields=${encodeURIComponent(fields)}`);
-    }
-    const qs = parts.length > 0 ? `?${parts.join("&")}` : "";
+    const qs = definitionProject ? `?metric-project=${encodeURIComponent(definitionProject)}` : "";
     return fetchJson<Result[]>(
         `/api/projects/${projectName}/experiments/${experimentName}/sets/${setName}${qs}`,
     );
