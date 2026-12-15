@@ -37,6 +37,7 @@ public static class Ext
                 metrics.AddAspNetCoreInstrumentation();
                 metrics.AddHttpClientInstrumentation();
                 metrics.AddMeter(sourceName);
+                metrics.AddMeter(CatalogTelemetry.MeterName);
                 metrics.AddAzureMonitorMetricExporter(o => o.ConnectionString = openTelemetryConnectionString);
             })
             .WithTracing(tracing =>
