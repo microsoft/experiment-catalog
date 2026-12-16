@@ -39,6 +39,7 @@ internal sealed class InMemoryBlobStorage : HttpMessageHandler
         ["project"] = new(StringComparer.Ordinal),
     };
     public Dictionary<string, Blob> Blobs => Containers["project"];
+    private readonly Dictionary<string, Dictionary<string, string>> containerMetadata = new(StringComparer.Ordinal);
     public List<Request> Requests { get; } = [];
     public Func<Request, Task>? BeforeRequest { get; set; }
     public Func<Request, Task>? AfterRequest { get; set; }
@@ -93,7 +94,12 @@ internal sealed class InMemoryBlobStorage : HttpMessageHandler
     {
         if (request.Name.Length == 0)
         {
-            if (request.Method == "PUT" && query.GetValueOrDefault("restype") == "container")
+            if (request.Method == "PUT" && request.Component == "metadata")
+            {
+                containerMetadata[request.Container] = ReadMetadata(request);
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            }
+            if (request.Method == "PUT" && request.Component is null && query.GetValueOrDefault("restype") == "container")
             {
                 Containers.TryAdd(request.Container, new(StringComparer.Ordinal));
                 return new HttpResponseMessage(HttpStatusCode.Created);
@@ -128,7 +134,13 @@ internal sealed class InMemoryBlobStorage : HttpMessageHandler
                             new XElement(metadata.Key, metadata.Value)))))),
                     new XElement("NextMarker")));
             }
-            return new HttpResponseMessage(HttpStatusCode.OK);
+            var response = new HttpResponseMessage(HttpStatusCode.OK);
+            if (containerMetadata.TryGetValue(request.Container, out var metadata))
+            {
+                foreach (var (key, value) in metadata)
+                    response.Headers.TryAddWithoutValidation($"x-ms-meta-{key}", value);
+            }
+            return response;
         }
 
         var containerBlobs = Containers[request.Container];
