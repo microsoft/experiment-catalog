@@ -38,11 +38,12 @@ enumerates every input and evaluation order instead.
 ## Coverage record
 
 `formal/tla/reduce-filter/fingerprint.py` (`MODELLED`) hashes each covered member,
-ignoring whitespace. `code.fingerprint` holds the hashes at the last sync.
+including whitespace and comments. `code.fingerprint` holds the hashes at the last sync.
 
 | C#                                                                          | Model                             |
 | --------------------------------------------------------------------------- | --------------------------------- |
 | `Experiment.ResolveAggregateFunction`, `TryReduceAs*`, `ReduceAsAverage`    | `Resolve`, `Apply` in ReduceOrder |
+| `Experiment.IsClassificationOrRetrieval`, `namesIndicatingClassification`, `AddResultRequest.cs` | `Resolve`, `KindsOf` input shapes |
 | `Experiment.Reduce`                                                         | `Step`, `Reduce(g)`               |
 | `AggregateFunctionValidator.cs`                                             | `Conflict`, `rejected`            |
 | `Experiment.Filter` (tag branches only, not the `refs` boundary)            | `Keep` in TagFilter               |

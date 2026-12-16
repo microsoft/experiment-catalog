@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fingerprint the C# code that ReduceOrder.tla and TagFilter.tla model.
 
-The hash covers the listed members with whitespace collapsed, so formatting
-changes do not trip it but any change to tokens, including comments, does.
+The hash covers the listed source verbatim, including whitespace and comments.
+Formatting changes conservatively require review too.
 
   python3 fingerprint.py           # print per-member hashes
   python3 fingerprint.py --check   # compare with code.fingerprint (CI)
@@ -26,12 +26,61 @@ MODELLED = [
     ("catalog/models/Experiment.cs", "TryReduceAsRecall"),
     ("catalog/models/Experiment.cs", "TryReduceAsF1"),
     ("catalog/models/Experiment.cs", "ReduceAsAverage"),
+    ("catalog/models/Experiment.cs", "IsClassificationOrRetrieval"),
+    ("catalog/models/Experiment.cs", "namesIndicatingClassification"),
     ("catalog/models/Experiment.cs", "ResolveAggregateFunction"),
     ("catalog/models/Experiment.cs", "Reduce"),
     ("catalog/services/AggregateFunctionValidator.cs", None),
     ("catalog/models/Experiment.cs", "Filter"),
     ("catalog/controllers/ResultsController.cs", "Add"),
+    ("catalog/models/AddResultRequest.cs", None),
 ]
+
+
+def skip_non_code(source: str, i: int, name: str, path: str) -> int:
+    if source.startswith("//", i):
+        end = source.find("\n", i + 2)
+        return len(source) if end < 0 else end
+    if source.startswith("/*", i):
+        end = source.find("*/", i + 2)
+        if end < 0:
+            sys.exit(f"{path}: unterminated block comment in {name}")
+        return end + 2
+    if source[i] in "\"'":
+        quote = source[i]
+        verbatim = quote == '"' and i > 0 and source[i - 1] == "@"
+        i += 1
+        while i < len(source):
+            if verbatim and source.startswith('""', i):
+                i += 2
+            elif source[i] == quote:
+                return i + 1
+            elif not verbatim and source[i] == "\\":
+                i += 2
+            else:
+                i += 1
+        sys.exit(f"{path}: unterminated literal in {name}")
+    return i
+
+
+def declaration_end(source: str, start: int, name: str, path: str) -> int:
+    i = start
+    depth = 0
+    while i < len(source):
+        skipped = skip_non_code(source, i, name, path)
+        if skipped != i:
+            i = skipped
+            continue
+        if source[i] in "([{":
+            depth += 1
+        elif source[i] in ")]}":
+            depth -= 1
+            if depth < 0:
+                break
+        elif source[i] == ";" and depth == 0:
+            return i + 1
+        i += 1
+    sys.exit(f"{path}: unterminated declaration in {name}")
 
 
 def member_body(source: str, name: str, path: str) -> str:
@@ -40,21 +89,37 @@ def member_body(source: str, name: str, path: str) -> str:
     if len(matches) != 1:
         sys.exit(f"{path}: expected exactly one declaration of {name}, found {len(matches)}")
     start = matches[0].start()
-    i = source.index("{", matches[0].end())
+    i = matches[0].end()
+    parens = 1
+    while i < len(source) and parens:
+        skipped = skip_non_code(source, i, name, path)
+        if skipped != i:
+            i = skipped
+            continue
+        if source[i] == "(":
+            parens += 1
+        elif source[i] == ")":
+            parens -= 1
+        i += 1
+    while i < len(source):
+        skipped = skip_non_code(source, i, name, path)
+        if skipped != i:
+            i = skipped
+        elif source.startswith("=>", i):
+            return source[start:declaration_end(source, i + 2, name, path)]
+        elif source[i] == "{":
+            break
+        elif source[i] == ";":
+            sys.exit(f"{path}: missing method body in {name}")
+        else:
+            i += 1
     depth, n = 0, len(source)
     while i < n:
+        skipped = skip_non_code(source, i, name, path)
+        if skipped != i:
+            i = skipped
+            continue
         c = source[i]
-        if source.startswith("//", i):
-            i = source.find("\n", i)
-            if i < 0:
-                break
-            continue
-        if c in "\"'":
-            j = i + 1
-            while j < n and source[j] != c:
-                j += 2 if source[j] == "\\" else 1
-            i = j + 1
-            continue
         if c == "{":
             depth += 1
         elif c == "}":
@@ -65,15 +130,25 @@ def member_body(source: str, name: str, path: str) -> str:
     sys.exit(f"{path}: unbalanced braces in {name}")
 
 
+def field_body(source: str, name: str, path: str) -> str:
+    sig = re.compile(r"^[ \t]*(?:public|private|protected|internal)[^\n;=]*\b" + re.escape(name) + r"\s*=", re.M)
+    matches = list(sig.finditer(source))
+    if len(matches) != 1:
+        sys.exit(f"{path}: expected exactly one declaration of {name}, found {len(matches)}")
+    match = matches[0]
+    return source[match.start():declaration_end(source, match.end(), name, path)]
+
+
 def compute() -> dict[str, str]:
     out = {}
     for path, member in MODELLED:
-        text = (ROOT / path).read_text(encoding="utf-8")
-        if member:
+        text = (ROOT / path).read_bytes().decode("utf-8")
+        if member == "namesIndicatingClassification":
+            text = field_body(text, member, path)
+        elif member:
             text = member_body(text, member, path)
-        normalized = " ".join(text.split())
         key = f"{path}#{member}" if member else path
-        out[key] = hashlib.sha256(normalized.encode()).hexdigest()[:16]
+        out[key] = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
     return out
 
 

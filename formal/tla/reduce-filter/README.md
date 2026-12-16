@@ -137,7 +137,8 @@ fails when:
 1. **A model's result differs from `expected.txt`.** If a passing model starts
    failing, your change introduced a regression.
 2. **The modelled C# changed.** `fingerprint.py` hashes the members listed in its
-   `MODELLED` table (whitespace-insensitive) and compares them with `code.fingerprint`.
+   `MODELLED` table verbatim (including whitespace and comments) and compares them
+   with `code.fingerprint`. Formatting-only changes also require review.
 
 ### When CI fails
 

@@ -55,6 +55,7 @@ result_of() {
 }
 
 if [[ "${1:-}" == "--check" ]]; then
+  python3 -m unittest discover -s . -p 'test_fingerprint.py'
   failures=0
   printf "%-34s %-34s %-34s\n" MODEL EXPECTED ACTUAL
   while read -r name expected _; do

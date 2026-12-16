@@ -1,5 +1,5 @@
 ---
-applyTo: "catalog/models/Experiment.cs,catalog/controllers/ResultsController.cs,catalog/services/AggregateFunctionValidator.cs,catalog/services/ExperimentService.cs,catalog/services/AnalysisService.cs,formal/tla/reduce-filter/**"
+applyTo: "catalog/models/Experiment.cs,catalog/models/AddResultRequest.cs,catalog/controllers/ResultsController.cs,catalog/services/AggregateFunctionValidator.cs,catalog/services/ExperimentService.cs,catalog/services/AnalysisService.cs,formal/tla/reduce-filter/**"
 ---
 
 # Reduce and Filter contracts are formally modelled
@@ -24,6 +24,8 @@ description:
 - `Filter` in `Experiment.cs`. This covers the branch order, the set-level note
   and ref-less guards, and how include and exclude combine.
 - The result shapes that `ResultsController.Add` accepts (ref, metrics, annotations).
+- `IsClassificationOrRetrieval`, `namesIndicatingClassification`, or
+  `AddResultRequest` changes affecting function resolution or accepted metric shapes.
 
 Also flag:
 
