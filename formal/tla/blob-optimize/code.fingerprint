@@ -8,6 +8,10 @@ d3f1cd17c35274c3  catalog/services/AzureBlobStorageService.cs#SetBaselineForExpe
 3b6f87f906577ee6  catalog/services/AzureBlobStorageService.cs#AddStorageRecord
 0714ca44cf991c20  catalog/services/AzureBlobStorageService.cs#AppendRecordAsync
 811f0397a8147dd8  catalog/services/AzureBlobStorageService.cs#LoadExperimentAsync
+a57aaa5ce3dbdcb4  catalog/services/AzureBlobStorageService.cs#GetExperimentContentStreamAsync
+b93a1fef44ca610f  catalog/services/AzureBlobStorageService.cs#TryGetCachedFileStream
+f88260940215ea99  catalog/services/AzureBlobStorageService.cs#DownloadToMemoryAsync
+ec682e07bf0ff9b8  catalog/services/AzureBlobStorageService.cs#DownloadAndCacheBlobAsync
 d01cdd9d77501e19  catalog/services/AzureBlobStorageService.cs#OptimizeExperimentAsync
 9201ef5490621487  catalog/services/AzureBlobStorageService.cs#DownloadExperimentAsync
 174b62760824387d  catalog/services/AzureBlobStorageService.cs#RecoverCompactionsAsync
