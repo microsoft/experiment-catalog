@@ -1,5 +1,6 @@
 import contextlib
 import io
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -66,3 +67,76 @@ private async Task RecoverCompactionsAsync(BlobCompactionOwnership ownership)
                     self.assertEqual(1, fingerprint.main())
                 self.assertIn("service.cs#Optimize", output.getvalue())
                 self.assertIn("blob-compaction-tla/SKILL.md", output.getvalue())
+
+    def test_gate_detects_changes_in_storage_helpers(self):
+        service = "catalog/services/AzureBlobStorageService.cs"
+        mutations = {
+            "GetExperimentContentStreamAsync": (
+                "{containerName}_{blobNameWithoutExt}_{sanitizedETag}{blobExt}",
+                "{containerName}_{blobNameWithoutExt}{blobExt}",
+            ),
+            "TryGetCachedFileStream": (
+                "File.ReadAllBytes(cachedFilePath)",
+                "File.ReadAllBytes(otherPath)",
+            ),
+            "DownloadToMemoryAsync": (
+                "Conditions = new BlobRequestConditions { IfMatch = etag },",
+                "Conditions = new BlobRequestConditions(),",
+            ),
+            "DownloadAndCacheBlobAsync": (
+                "DownloadToMemoryAsync(appendBlobClient, true, etag, cancellationToken)",
+                "DownloadToMemoryAsync(appendBlobClient, false, etag, cancellationToken)",
+            ),
+            "UpdateExperimentMetadataAsync": (
+                "new BlobRequestConditions { IfMatch = properties.Value.ETag }",
+                "new BlobRequestConditions()",
+            ),
+            "AddStorageRecord": (
+                "// ensure experiment is not being optimized\n        await",
+                "// ensure experiment is not being optimized await",
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for path, _ in fingerprint.MODELLED:
+                target = root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(fingerprint.ROOT / path, target)
+            source = root / service
+            original = source.read_text()
+            with (
+                patch.object(fingerprint, "ROOT", root),
+                patch.object(fingerprint, "FINGERPRINT", root / "code.fingerprint"),
+                contextlib.redirect_stdout(io.StringIO()) as output,
+            ):
+                with patch("sys.argv", ["fingerprint.py", "--update"]):
+                    self.assertEqual(0, fingerprint.main())
+                for member, (before, after) in mutations.items():
+                    with self.subTest(member=member):
+                        body = member_body(original, member, service)
+                        self.assertEqual(1, body.count(before))
+                        source.write_text(original.replace(body, body.replace(before, after)))
+                        output.seek(0)
+                        output.truncate()
+                        with patch("sys.argv", ["fingerprint.py", "--check"]):
+                            self.assertEqual(1, fingerprint.main())
+                        self.assertIn(f"{service}#{member}", output.getvalue())
+                        source.write_text(original)
+
+    def test_gate_detects_whitespace_changes_inside_literals(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "service.cs"
+            original = 'public void Optimize() { Save("phase  complete"); }'
+            source.write_text(original)
+            with (
+                patch.object(fingerprint, "ROOT", root),
+                patch.object(fingerprint, "MODELLED", [("service.cs", "Optimize")]),
+                patch.object(fingerprint, "FINGERPRINT", root / "code.fingerprint"),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                with patch("sys.argv", ["fingerprint.py", "--update"]):
+                    self.assertEqual(0, fingerprint.main())
+                source.write_text(original.replace("phase  complete", "phase complete"))
+                with patch("sys.argv", ["fingerprint.py", "--check"]):
+                    self.assertEqual(1, fingerprint.main())

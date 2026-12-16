@@ -2,6 +2,41 @@
 
 Use this file for multi-step work where durable context matters.
 
+## Lossless performance rewrite (#210)
+
+- Outcome: Keep useful instrumentation and performance work without changing
+  response schemas, adding custom JSON deserialization, or retaining data
+  across requests.
+- Constraints: Built-in ASP.NET Core compression only; Newtonsoft remains the
+  storage deserializer. Reuse storage existence/metadata lookups within a
+  request, invalidate after writes, and preserve compaction/read consistency.
+  Remove custom HTTP buffering/compressed variants and compact/chart formats.
+- Milestones:
+  1. Capture the original PR claims and reproduce the affected behaviors.
+  2. Remove rejected mechanisms and their UI, test, and documentation remnants;
+     retain independent aggregation, parallel reads, and in-flight UI deduplication.
+  3. Run regression checks and the CI harness; compare representative workloads
+     and clearly separate measurements from estimates.
+  4. Archive original results with decision reasons, update the PR description,
+     and push the rewrite to the existing PR branch.
+- Verification: Fail/fix/pass regressions; `make check` before `make test`;
+  `make ci` before push; complete diff and rejected-symbol audit.
+- Status: [x] scope; [x] regressions; [x] rewrite; [x] verification; [x] ready to publish.
+- Decision: Request-scoped reuse replaces cross-request object caching. Remove
+  custom API ETags with the buffering middleware; retain framework static-file
+  validators and immutable caching for hashed assets.
+- Checkpoint: Captured failing backend and UI regressions before removing the
+  rejected paths. Targeted coverage now passes, including concurrent metadata
+  lookup reuse, write invalidation, retry after failure, full responses,
+  Newtonsoft compatibility, and metric export/failure accounting.
+- Verification checkpoint: Static checks, 397 .NET tests, 21 Python tests,
+  112 UI unit tests, and 271 native ARM Playwright tests passed. The x86
+  browser image crashed under local emulation; the pinned native image passed
+  without skipping assertions. The isolated seven-sample benchmark verified
+  full responses and negotiation: comparisons were about 25% faster, while
+  Brotli reduced body sizes 4.9-12.3x. Export latency did not improve locally.
+  Full data, historical claims, and decision reasons are in `docs/PERFORMANCE.md`.
+
 ## Global compaction recovery (#192, #193)
 
 - Outcome: One account-wide maintenance owner serializes manual/scheduled

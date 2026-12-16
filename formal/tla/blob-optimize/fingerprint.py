@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fingerprint the C# code that BlobOptimize.tla models.
 
-The hash covers the listed members with whitespace collapsed, so formatting
-changes do not trip it but any change to tokens, including comments, does.
+The hash covers the listed members as written, including whitespace, comments
+and literals. Formatting changes conservatively require review too.
 
   python3 fingerprint.py           # print per-member hashes
   python3 fingerprint.py --check   # compare with code.fingerprint (CI)
@@ -25,9 +25,14 @@ MODELLED = [
     ("catalog/services/AzureBlobStorageService.cs", "AddExperimentAsync"),
     ("catalog/services/AzureBlobStorageService.cs", "SetExperimentDisplayAsync"),
     ("catalog/services/AzureBlobStorageService.cs", "SetBaselineForExperiment"),
+    ("catalog/services/AzureBlobStorageService.cs", "UpdateExperimentMetadataAsync"),
     ("catalog/services/AzureBlobStorageService.cs", "AddStorageRecord"),
     ("catalog/services/AzureBlobStorageService.cs", "AppendRecordAsync"),
     ("catalog/services/AzureBlobStorageService.cs", "LoadExperimentAsync"),
+    ("catalog/services/AzureBlobStorageService.cs", "GetExperimentContentStreamAsync"),
+    ("catalog/services/AzureBlobStorageService.cs", "TryGetCachedFileStream"),
+    ("catalog/services/AzureBlobStorageService.cs", "DownloadToMemoryAsync"),
+    ("catalog/services/AzureBlobStorageService.cs", "DownloadAndCacheBlobAsync"),
     ("catalog/services/AzureBlobStorageService.cs", "OptimizeExperimentAsync"),
     ("catalog/services/AzureBlobStorageService.cs", "DownloadExperimentAsync"),
     ("catalog/services/AzureBlobStorageService.cs", "RecoverCompactionsAsync"),
@@ -77,12 +82,11 @@ def member_body(source: str, name: str, path: str) -> str:
 def compute() -> dict[str, str]:
     out = {}
     for path, member in MODELLED:
-        text = (ROOT / path).read_text(encoding="utf-8")
+        text = (ROOT / path).read_bytes().decode("utf-8")
         if member:
             text = member_body(text, member, path)
-        normalized = " ".join(text.split())
         key = f"{path}#{member}" if member else path
-        out[key] = hashlib.sha256(normalized.encode()).hexdigest()[:16]
+        out[key] = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
     return out
 
 
