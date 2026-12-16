@@ -42,6 +42,56 @@ public class PercentImprovementTests
         Assert.Equal(expectedPass, policy.IsPassed);
     }
 
+    [Fact]
+    public void Evaluate_DecimalPercentChangeCanRoundATinyNonzeroChangeToZero()
+    {
+        var definition = new MetricDefinition
+        {
+            Name = "ndcg",
+            Min = 0m,
+            Max = 0.0000000000000000000000000001m,
+        };
+        var baselineValue = 2m;
+        var candidateValue = 2.0000000000000000000000000001m;
+
+        Assert.True(definition.TryNormalize(baselineValue, out var baselineNormalized));
+        Assert.True(definition.TryNormalize(candidateValue, out var candidateNormalized));
+        Assert.Equal(1m, candidateNormalized - baselineNormalized);
+        Assert.Equal(
+            0m,
+            (candidateNormalized - baselineNormalized) / System.Math.Abs(baselineNormalized));
+
+        var policy = new PercentImprovement();
+        var candidate = CreateResult(candidateValue);
+        policy.Evaluate(
+            candidate,
+            CreateResult(baselineValue),
+            new Dictionary<string, MetricDefinition> { ["ndcg"] = definition });
+
+        Assert.Equal(0, candidate.PolicyResults!["PercentImprovement"].Pass);
+        Assert.Equal(1, candidate.PolicyResults!["PercentImprovement"].Fail);
+    }
+
+    [Fact]
+    public void Evaluate_SkipsMetricsWithZeroNormalizedBaseline()
+    {
+        var policy = new PercentImprovement();
+        var candidate = CreateResult(0.5m);
+        var baseline = CreateResult(0m);
+        var definitions = new Dictionary<string, MetricDefinition>
+        {
+            ["ndcg"] = new() { Name = "ndcg", Min = 0m, Max = 1m },
+        };
+
+        policy.Evaluate(candidate, baseline, definitions);
+
+        var result = candidate.PolicyResults!["PercentImprovement"];
+        Assert.Equal(0, result.Pass);
+        Assert.Equal(0, result.Fail);
+        Assert.Equal(0, policy.NumResultsThatPassed);
+        Assert.Equal(0, policy.NumResultsThatFailed);
+    }
+
     private static Result CreateResult(decimal value) => new()
     {
         Metrics = new Dictionary<string, Metric>

@@ -49,6 +49,32 @@ private async Task RecoverCompactionsAsync(BlobCompactionOwnership ownership)
         with self.assertRaisesRegex(SystemExit, "found 0"):
             member_body("public void Other() { }", "Optimize", "controller.cs")
 
+    def test_gate_detects_changes_after_block_comments(self):
+        for comment in ["/* } */", "/* { */", "/*\n } // {\n */"]:
+            with self.subTest(comment=comment):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    source = root / "service.cs"
+                    original = f"public int Optimize(int x) {{ {comment} return x; }}"
+                    source.write_text(original)
+                    with (
+                        patch.object(fingerprint, "ROOT", root),
+                        patch.object(fingerprint, "MODELLED", [("service.cs", "Optimize")]),
+                        patch.object(fingerprint, "FINGERPRINT", root / "code.fingerprint"),
+                        contextlib.redirect_stdout(io.StringIO()),
+                    ):
+                        with patch("sys.argv", ["fingerprint.py", "--update"]):
+                            self.assertEqual(0, fingerprint.main())
+                        source.write_text(original.replace("return x", "return -x"))
+                        with patch("sys.argv", ["fingerprint.py", "--check"]):
+                            self.assertEqual(1, fingerprint.main())
+
+    def test_unterminated_block_comment_fails_closed(self):
+        with self.assertRaisesRegex(SystemExit, "unterminated block comment"):
+            member_body(
+                "public int Optimize(int x) { /* }", "Optimize", "service.cs"
+            )
+
     def test_gate_fails_when_a_covered_method_changes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

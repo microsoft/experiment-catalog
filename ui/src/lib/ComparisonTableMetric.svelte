@@ -5,6 +5,7 @@
     formatNumber,
     hasMetricFormatter,
   } from "./metricFormatters";
+  import { isPercentChangeImprovement } from "./percentChange";
 
   interface Props {
     result?: Result;
@@ -76,6 +77,9 @@
           Math.abs(baselineMetric.normalized)
       : undefined;
   });
+  let difpIsImprovement: boolean = $derived(
+    difp !== undefined && isPercentChangeImprovement(difp, lowerIsBetter)
+  );
 
   let opacity: number = $derived(
     difp !== undefined ? 30 + Math.abs(difp) * (80 - 30) * 4 : 30
@@ -214,18 +218,13 @@
       </svg>
     {/if}
 
-    {#if showDiff && difp != undefined && !Number.isNaN(difp) && Number.isFinite(difp) && !lowerIsBetter}
-      <span class:difp-red={difp < 0} class:difp-green={difp > 0}
-        >{difp > 0 ? "+" : ""}{(difp * 100).toFixed(0)}%</span
-      >
-    {/if}
-    {#if showDiff && difp != undefined && !Number.isNaN(difp) && Number.isFinite(difp) && lowerIsBetter}
-      <span class:difp-red={difp > 0} class:difp-green={difp < 0}
+    {#if showDiff && difp != undefined && !Number.isNaN(difp) && Number.isFinite(difp)}
+      <span class:difp-red={difp !== 0 && !difpIsImprovement} class:difp-green={difp !== 0 && difpIsImprovement}
         >{difp > 0 ? "+" : ""}{(difp * 100).toFixed(0)}%</span
       >
     {/if}
     {#if showDiff && difp != undefined && !Number.isNaN(difp) && !Number.isFinite(difp)}
-      <span class:difp-green={!lowerIsBetter} class:difp-red={lowerIsBetter}
+      <span class:difp-green={difpIsImprovement} class:difp-red={!difpIsImprovement}
         >&infin;%</span
       >
     {/if}
