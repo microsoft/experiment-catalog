@@ -25,6 +25,15 @@ MODELLED = [
     ("catalog/models/MetricDefinition.cs", "TryNormalize"),
     ("ui/src/lib/ComparisonTableMetric.svelte", "=let difp: number | undefined ="),
     ("catalog/policies/PercentImprovement.cs", "Evaluate"),
+    (
+        "catalog/services/CalculateStatisticsService.cs",
+        "CalculateConfidenceIntervalAsync",
+    ),
+    (
+        "catalog/services/CalculateStatisticsService.cs",
+        "CalculateConfidenceIntervalIndices",
+    ),
+    ("catalog/config/Config.cs", "Validate"),
 ]
 
 

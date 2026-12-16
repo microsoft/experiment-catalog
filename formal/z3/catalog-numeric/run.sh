@@ -19,13 +19,13 @@ if [[ "${1:-}" == "--check" ]]; then
   python3 -m unittest discover -s . -p 'test_fingerprint.py'
   failures=0
   results="$("$PY" model.py)"
-  printf "%-26s %-16s %-16s\n" CHECK EXPECTED ACTUAL
+  printf "%-30s %-16s %-16s\n" CHECK EXPECTED ACTUAL
   while read -r name expected _; do
     [[ -z "$name" || "$name" == \#* ]] && continue
     actual="$(awk -v n="$name" '$1 == n { print $2 }' <<<"$results")"
     mark="ok"
     if [[ "$actual" != "$expected" ]]; then mark="MISMATCH"; failures=$((failures + 1)); fi
-    printf "%-26s %-16s %-16s %s\n" "$name" "$expected" "${actual:-MISSING}" "$mark"
+    printf "%-30s %-16s %-16s %s\n" "$name" "$expected" "${actual:-MISSING}" "$mark"
   done < expected.txt
   while read -r name _; do
     if ! grep -qE "^${name}[[:space:]]" expected.txt; then
