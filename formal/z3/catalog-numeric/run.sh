@@ -16,6 +16,7 @@ if ! "$PY" -c "import z3" >/dev/null 2>&1; then
 fi
 
 if [[ "${1:-}" == "--check" ]]; then
+  python3 -m unittest discover -s . -p 'test_fingerprint.py'
   failures=0
   results="$("$PY" model.py)"
   printf "%-26s %-16s %-16s\n" CHECK EXPECTED ACTUAL

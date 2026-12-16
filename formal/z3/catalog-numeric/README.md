@@ -78,9 +78,11 @@ that bug with it. It stays in the suite and must keep reporting
 
 The `Harness CI` workflow runs `make ci`, which includes `make formal` and calls `./run.sh --check`. It fails when:
 
-1. **A check's result differs from `expected.txt`.** If a `PASS` check starts
+1. **Fingerprint extraction regression tests fail.** They verify that block
+   comments containing braces cannot hide later arithmetic changes from the gate.
+2. **A check's result differs from `expected.txt`.** If a `PASS` check starts
    reporting `COUNTEREXAMPLE`, the change reintroduced a direction bug.
-2. **The modelled code changed.** `fingerprint.py` hashes the members in its
+3. **The modelled code changed.** `fingerprint.py` hashes the members in its
    `MODELLED` table (whitespace-insensitive) and compares them with
    `code.fingerprint`.
 

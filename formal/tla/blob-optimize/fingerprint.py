@@ -54,6 +54,12 @@ def _extract_member(source: str, start: int, open_search_start: int, name: str, 
             if i < 0:
                 break
             continue
+        if source.startswith("/*", i):
+            end = source.find("*/", i + 2)
+            if end < 0:
+                sys.exit(f"{path}: unterminated block comment in {name}")
+            i = end + 2
+            continue
         if c in "\"'":
             j = i + 1
             while j < n and source[j] != c:

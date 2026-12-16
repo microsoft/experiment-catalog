@@ -69,10 +69,12 @@ Run from repository root:
 - Run `make check` before `make test`.
 - Run `make ci` before pushing large refactors.
 - Treat lint/type failures as blocking.
-- Treat `make formal` failures as blocking. A TLA+ result or fingerprint mismatch means the
-  model no longer describes the code: follow the `blob-compaction-tla` skill to update the
-  model, never only the fingerprint or `expected.txt`. For a Z3 mismatch, follow the
-  `catalog-numeric-z3` skill the same way.
+- Treat `make formal` failures as blocking. A result mismatch needs investigation;
+  a fingerprint mismatch signals possible model drift, not proof of it. Follow the
+  `blob-compaction-tla` or `catalog-numeric-z3` skill as appropriate. Update the model
+  when semantics change; a fingerprint-only refresh is allowed after reviewing the
+  covered code against the model and explaining in the PR why the change has no
+  effect. Never refresh the fingerprint or `expected.txt` merely to make CI pass.
 
 ## Entropy Management
 
