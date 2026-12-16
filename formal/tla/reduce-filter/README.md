@@ -73,7 +73,8 @@ Invariants:
 enumerates every combination of:
 
 - result shapes: ref ∈ {q1, q2, none} × metrics × annotations, restricted to what
-  the API accepts
+  the API accepts; `metrics` and `annotations` indicate nonempty collections.
+  An empty metrics dictionary with a ref and set is accepted without annotations.
 - tag-to-ref assignments for two tags
 - include/exclude selections
 
@@ -103,10 +104,11 @@ The last two record the intended behavior stated in #196 and #197.
 | `filter_1_legacy_excluded_annotation` | `Legacy = TRUE` (pre-#196)                   | **ExcludedRefRemoved** violated on purpose ([#185](https://github.com/microsoft/experiment-catalog/issues/185)): an annotation-only result for an excluded ref survived |
 | `filter_2_legacy_included_annotation` | `Legacy = TRUE` (pre-#196)                   | **IncludeOnlyTagged** violated on purpose ([#185](https://github.com/microsoft/experiment-catalog/issues/185)): an annotation-only result outside the include tags survived |
 | `filter_3_legacy_exclude_drops_unref` | `Legacy = TRUE` (pre-#197)                   | **ExcludeOnlyRemovesTagged** violated on purpose ([#186](https://github.com/microsoft/experiment-catalog/issues/186)): a ref-less annotated result with metrics was dropped by an unrelated exclude tag |
+| `filter_4_empty_metrics_fires` | Current predicate | **NoEmptyMetricsResult** violated on purpose: an empty metrics dictionary without annotations is accepted when ref and set are present |
 
-Every counterexample was reproduced against the pre-fix C# with xUnit before its
-issue was filed. The #184 repro passes on the fixed code, and #196 and #197 add
-xUnit regression tests for the #185 and #186 cases.
+The legacy bug counterexamples were reproduced against the pre-fix C# with
+xUnit before their issues were filed. The #184 repro passes on the fixed code,
+and #196 and #197 add xUnit regression tests for the #185 and #186 cases.
 
 ## Fidelity notes and limits
 
@@ -120,6 +122,8 @@ xUnit regression tests for the #185 and #186 cases.
   validator. The code review instructions in
   `.github/instructions/reduce-filter-tla.instructions.md` ask reviewers to check that
   for new callers. The model does not verify it.
+- The model treats a rejected request as producing no aggregates. The services
+  compute intermediate aggregates before validation; early errors are not modelled.
 - The models have no time or concurrency. Definitions are loaded fresh from storage
   for each request.
 - The `refs` boundary filter in `Filter` runs before the tag logic and is not

@@ -19,7 +19,7 @@ Run from repository root:
 | Full test suite         | `make test`                       |
 | Security scanning       | `make security`                   |
 | CI-equivalent local run | `make ci`                         |
-| TLA+ model check        | `make formal` (part of `make ci`) |
+| TLA+ and Z3 checks      | `make formal` (part of `make ci`) |
 
 ## Constraints And Guardrails
 
@@ -41,7 +41,7 @@ Run from repository root:
 | `evaluation/`        | Python-based evaluation scripts                                                                  |
 | `ui/`                | Svelte 5 SPA with Vite                                                                           |
 | `catalog.Dockerfile` | Container image for catalog + UI                                                                 |
-| `formal/`            | TLA+ models of concurrency protocols, checked in CI by `make formal`                             |
+| `formal/`            | TLA+ models of concurrency protocols and Z3 models of numeric code, checked in CI by `make formal` |
 
 ## Architecture Boundaries
 
@@ -69,10 +69,12 @@ Run from repository root:
 - Run `make check` before `make test`.
 - Run `make ci` before pushing large refactors.
 - Treat lint/type failures as blocking.
-- Treat `make formal` failures as blocking. A TLA+ result or fingerprint mismatch means the
-  model no longer describes the code: follow the model's skill (`blob-compaction-tla` for
-  `formal/tla/blob-optimize`, `reduce-filter-tla` for `formal/tla/reduce-filter`) to update
-  the model, never only the fingerprint or `expected.txt`.
+- Treat `make formal` failures as blocking. A result mismatch needs investigation;
+  a fingerprint mismatch signals possible model drift, not proof of it. Follow the
+  `blob-compaction-tla`, `reduce-filter-tla`, or `catalog-numeric-z3` skill as
+  appropriate. Update the model when semantics change; a fingerprint-only refresh
+  is allowed after reviewing the covered code against the model and explaining in the PR why the change has no
+  effect. Never refresh the fingerprint or `expected.txt` merely to make CI pass.
 
 ## Entropy Management
 

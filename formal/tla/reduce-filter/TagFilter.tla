@@ -7,7 +7,9 @@
 (* initial state and checks the invariants on each.                        *)
 (*                                                                         *)
 (* Results are restricted to shapes ResultsController.Add accepts: a      *)
-(* result without annotations must carry a ref and metrics. The optional  *)
+(* result without annotations must carry a ref and a metrics dictionary,  *)
+(* which may be empty. "metrics" records whether the dictionary is        *)
+(* nonempty, as used by Filter. The optional                              *)
 (* ref-filter boundary (refs parameter) runs before the tag logic and is   *)
 (* not modelled.                                                           *)
 (*                                                                         *)
@@ -23,8 +25,8 @@ CONSTANTS
 
 VARIABLES r, tagRefs, inc, exc
 
-\* ResultsController.Add: ref, set, and metrics are required without annotations.
-Accepted(res) == res.annots \/ (res.ref # NoRef /\ res.metrics)
+\* Without annotations Add requires ref, set, and a possibly empty metrics map.
+Accepted(res) == res.annots \/ res.ref # NoRef
 vars == <<r, tagRefs, inc, exc>>
 
 Init ==
@@ -96,5 +98,8 @@ SetNotesKept ==
 \* A ref-less result with metrics is dropped exactly when include tags apply.
 RefLessMetricsOnlyDroppedByInclude ==
     (r.ref = NoRef /\ r.metrics) => (Keep(r, inc, exc) <=> inc = {})
+
+\* Non-vacuity: Add accepts a ref with an empty metrics map and no annotations.
+NoEmptyMetricsResult == ~(r.ref # NoRef /\ ~r.metrics /\ ~r.annots)
 
 =============================================================================

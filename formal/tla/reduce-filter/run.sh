@@ -31,8 +31,11 @@ module_of() {
 # TLC drops <Module>_TTrace_* files next to the spec on violation; remove them.
 tlc() {
   local rc=0
+  mkdir -p .tools/states
+  local metadir
+  metadir="$(mktemp -d .tools/states/run.XXXXXXXX)"
   java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -workers auto -deadlock \
-    -metadir .tools/states -config "MC_$1.cfg" "$(module_of "$1").tla" || rc=$?
+    -metadir "$metadir" -config "MC_$1.cfg" "$(module_of "$1").tla" || rc=$?
   rm -f ./*_TTrace_*
   return "$rc"
 }

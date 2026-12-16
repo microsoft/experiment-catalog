@@ -48,7 +48,7 @@ ignoring whitespace. `code.fingerprint` holds the hashes at the last sync.
 | `Experiment.Filter` (tag branches only, not the `refs` boundary)            | `Keep` in TagFilter               |
 | `ResultsController.Add` (which ref/metrics/annotations shapes are accepted) | `Accepted`                        |
 
-**Sync commit:** `23bde2a` (main including #195, #196, and #197). Move this
+**Sync commit:** `8c4966e` (main including #195, #196, and #197). Move this
 forward only after you confirm the models describe the covered code at the new
 commit, in the same change that runs `fingerprint.py --update`.
 

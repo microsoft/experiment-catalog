@@ -86,7 +86,8 @@ Init ==
     /\ rejected = (~Legacy /\ Conflict(kind))
 
 \* Aggregate(...) reduces every key of one group, threading the shared map.
-\* A rejected request (HTTP 400) aggregates nothing.
+\* Abstract away intermediate aggregates for requests rejected with HTTP 400.
+\* The services actually validate after computing some or all aggregates.
 Reduce(g) ==
     /\ ~rejected
     /\ g \notin done
