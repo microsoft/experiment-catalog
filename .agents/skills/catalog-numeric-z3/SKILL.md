@@ -14,16 +14,20 @@ Stop when: `make formal` passes and the PR description says whether the model
 changed and why.
 
 `formal/z3/catalog-numeric/model.py` encodes each covered expression as exact
-real arithmetic and asks Z3 for an input that breaks a property. `PASS` means Z3
-proved no such input exists; `COUNTEREXAMPLE` prints one. `make ci` runs it.
+real arithmetic and asks Z3 for an input that breaks an algebraic property.
+`PASS` means Z3 proved no such real-number counterexample exists;
+`COUNTEREXAMPLE` prints one. It does not prove that finite-precision C#
+`decimal` or JavaScript `number` arithmetic preserves a nonzero sign: rounding
+can collapse a tiny quotient or distinct decimal values. Focused code tests and
+the README record this limit. `make ci` runs it.
 
 ## The promises
 
 | Check                      | In plain words                                                                                   | Harm when broken                                |
 | -------------------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------- |
-| `normalize_in_range`       | For values inside `[min, max]`, the percent change has the same sign as the normalized change.   | A better result is shown red, or a worse green. |
-| `normalize_out_of_range`   | The same holds for values outside `[min, max]`, which the catalog accepts.                       | Same, for out-of-range metrics.                 |
-| `normalize_signed_divisor` | Pre-#200 formula `(nr - nb) / nb`. Must stay `COUNTEREXAMPLE` to show the property catches #189. | The property has become too weak to find #189.  |
+| `normalize_in_range`       | For values inside the interval between distinct endpoints, and a nonzero normalized baseline, the exact-real percent change has the normalized-change sign. | A better result is shown red, or a worse green. |
+| `normalize_out_of_range`   | The same holds for unrestricted values and any distinct endpoints, excluding a zero normalized baseline. | Same, for out-of-range metrics. |
+| `normalize_signed_divisor` | Pre-#200 formula `(nr - nb) / nb` with unit endpoints. Must stay `COUNTEREXAMPLE` to show the property catches #189. | The property has become too weak to find #189. |
 
 ## Coverage record
 

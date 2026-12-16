@@ -1,6 +1,7 @@
 # Expected Z3 result per check: PASS (property proved) or COUNTEREXAMPLE.
 # normalize_signed_divisor models the pre-fix formula on purpose and must keep
 # finding the #189 counterexample; it shows the model detects the bug.
+# PASS checks use exact reals and exclude a zero normalized baseline.
 #
 # check                    expected         issue
 normalize_in_range         PASS

@@ -23,7 +23,7 @@ FINGERPRINT = HERE / "code.fingerprint"
 # whole file.
 MODELLED = [
     ("catalog/models/MetricDefinition.cs", "TryNormalize"),
-    ("ui/src/lib/ComparisonTableMetric.svelte", "=let difp"),
+    ("ui/src/lib/ComparisonTableMetric.svelte", "=let difp: number | undefined ="),
     ("catalog/policies/PercentImprovement.cs", "Evaluate"),
 ]
 
