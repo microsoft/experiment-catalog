@@ -71,9 +71,9 @@ Run from repository root:
 - Treat lint/type failures as blocking.
 - Treat `make formal` failures as blocking. A result mismatch needs investigation;
   a fingerprint mismatch signals possible model drift, not proof of it. Follow the
-  `blob-compaction-tla` or `catalog-numeric-z3` skill as appropriate. Update the model
-  when semantics change; a fingerprint-only refresh is allowed after reviewing the
-  covered code against the model and explaining in the PR why the change has no
+  `blob-compaction-tla`, `reduce-filter-tla`, or `catalog-numeric-z3` skill as
+  appropriate. Update the model when semantics change; a fingerprint-only refresh
+  is allowed after reviewing the covered code against the model and explaining in the PR why the change has no
   effect. Never refresh the fingerprint or `expected.txt` merely to make CI pass.
 
 ## Entropy Management
