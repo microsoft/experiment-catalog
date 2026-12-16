@@ -18,7 +18,7 @@ update to `BlobOptimize.tla`, `expected.txt`, or an explanation in the PR descri
 - `BlobCompactionOwnership.cs`: account-wide ownership, renewal, cancellation,
   or disposal; keep renewal and conditional journal writes separate in the model
 - In `AzureBlobStorageService.cs`: `AddExperimentAsync`, `SetExperimentDisplayAsync`,
-  `SetBaselineForExperiment`, `AddStorageRecord`, `AppendRecordAsync`,
+  `SetBaselineForExperiment`, `UpdateExperimentMetadataAsync`, `AddStorageRecord`, `AppendRecordAsync`,
   `LoadExperimentAsync`, `DownloadExperimentAsync`, `GetExperimentContentStreamAsync`,
   `TryGetCachedFileStream`, `DownloadToMemoryAsync`, `DownloadAndCacheBlobAsync`, `OptimizeExperimentAsync`,
   `RecoverCompactionsAsync` (all overloads), `RecoverProjectCompactionsAsync`,

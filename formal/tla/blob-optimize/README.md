@@ -136,7 +136,7 @@ It fails when:
    fail until their issue is fixed. If your change fixes one, update its entry to `PASS` in the same PR.
    If a passing model starts failing, your change introduced a regression.
 2. **The modelled C# changed.** `fingerprint.py` hashes the members listed in its
-   `MODELLED` table (whitespace-insensitive, including all overloads) and compares
+   `MODELLED` table (as written, including whitespace and all overloads) and compares
    them with `code.fingerprint`. The whole ownership helper and the project
    recovery scanner are covered. Reader coverage includes the download and
    cache lookup/publication helpers that enforce the read-version assumption.
@@ -159,6 +159,12 @@ If you add a model, add an `MC_<name>.cfg` and an `expected.txt` entry. If the
 model covers more C#, add it to `MODELLED` in `fingerprint.py`.
 
 Fingerprint mismatch signals **possible drift**, not proof of semantic drift.
+Hashing preserves comment-ending newlines and literal contents; even
+formatting-only edits conservatively require review. The metadata setters'
+shared `UpdateExperimentMetadataAsync` helper is covered too, including its
+ETag condition and lease-contention handling. Metadata values and retry counts
+are outside the model's content invariants; no TLA+ action changes are needed
+for this coverage/hash correction because production semantics are unchanged.
 CI exits nonzero; the coding agent follows the maintenance skill, maps every
 covered change to the model, updates the model when semantics changed (or records
 a no-effect rationale), then refreshes the fingerprint and reruns `make formal`.

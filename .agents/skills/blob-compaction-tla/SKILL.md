@@ -35,13 +35,16 @@ describes your code, or until you show that the change does not affect the proto
 ## Coverage record
 
 `formal/tla/blob-optimize/fingerprint.py` (`MODELLED`) hashes each covered member,
-ignoring whitespace. `code.fingerprint` holds the hashes at the last sync.
+as written, including whitespace, comments and literal contents.
+`code.fingerprint` holds the hashes at the last sync. Treat formatting-only
+drift as a conservative review signal and record the no-effect rationale.
 
 | C#                                                                                                                                                          | Model actions                                                                                       |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `AppendBlobCompaction.cs`: `RunAsync`, phases, `SaveAsync`, fencing, prepare, restore, verify, cleanup                                                       | `Start`, `EnsureCtl`, `Acquire`, `Read`, `Cl*`, `Rs*`, `F*`, `P*`, `R*`, `CSave`, `Abort`, `Expire` |
 | `AppendBlobCompaction.EnsureAvailableAsync`                                                                                                                 | `WEnsure`, `REnsure`                                                                                |
 | `AzureBlobStorageService`: `AddStorageRecord`, `AppendRecordAsync`, `AddExperimentAsync`, `SetExperimentDisplayAsync`, `SetBaselineForExperiment`           | `WEnsure`, `WExists`, `WAppend`                                                                     |
+| `AzureBlobStorageService.UpdateExperimentMetadataAsync` | Metadata updates use source ETag conditions and reject leased sources; data-record mutation is abstracted by `WAppend`. Metadata values and retry counts are outside the model's content invariants. |
 | `AzureBlobStorageService`: `LoadExperimentAsync`, `DownloadExperimentAsync`, `GetExperimentContentStreamAsync`, `TryGetCachedFileStream`, `DownloadToMemoryAsync`, `DownloadAndCacheBlobAsync`, the `-optimizing` filter in `GetExperimentsAsync` | `REnsure`, `RRead` (ETag-conditioned download and ETag-keyed cache abstracted as a consistent read) |
 | `BlobCompactionOwnership.cs`: acquire, renew, cancellation and dispose | `Acquire`, `RenewForSave`, `Expire`, `Finish`; `ctl.owner` represents global ownership |
 | `AppendBlobCompaction.SaveAsync` | Separate `RenewForSave` and ETag-CAS `Save`; `st.cver` is response metadata |
