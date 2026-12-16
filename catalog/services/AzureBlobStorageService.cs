@@ -8,6 +8,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Azure;
+using Azure.Core;
 using Azure.Identity;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
@@ -39,14 +40,18 @@ public class AzureBlobStorageService(
         // create the blob service client using connection string if it doesn't exist
         if (this.blobServiceClient is null && !string.IsNullOrEmpty(config.AZURE_STORAGE_ACCOUNT_CONNSTRING))
         {
-            this.blobServiceClient = new BlobServiceClient(config.AZURE_STORAGE_ACCOUNT_CONNSTRING);
+            var options = new BlobClientOptions();
+            options.AddPolicy(new StorageTelemetryPolicy(), HttpPipelinePosition.PerRetry);
+            this.blobServiceClient = new BlobServiceClient(config.AZURE_STORAGE_ACCOUNT_CONNSTRING, options);
         }
 
         // create the blob service client using account name if it doesn't exist
         if (this.blobServiceClient is null && !string.IsNullOrEmpty(config.AZURE_STORAGE_ACCOUNT_NAME))
         {
             string blobServiceUri = $"https://{config.AZURE_STORAGE_ACCOUNT_NAME}.blob.core.windows.net";
-            this.blobServiceClient = new BlobServiceClient(new Uri(blobServiceUri), defaultAzureCredential);
+            var options = new BlobClientOptions();
+            options.AddPolicy(new StorageTelemetryPolicy(), HttpPipelinePosition.PerRetry);
+            this.blobServiceClient = new BlobServiceClient(new Uri(blobServiceUri), defaultAzureCredential, options);
         }
 
         // throw if no connection string or account name was provided
@@ -77,13 +82,36 @@ public class AzureBlobStorageService(
         var client = await ConnectAsync(cancellationToken);
         var containerClient = client.GetBlobContainerClient(projectName);
 
-        if (!await containerClient.ExistsAsync(cancellationToken))
-        {
-            throw new HttpException(404, "project not found.");
-        }
+        await GetProjectPropertiesAsync(containerClient, cancellationToken);
 
         return containerClient;
     }
+
+    private static async Task<BlobContainerProperties> GetProjectPropertiesAsync(
+        BlobContainerClient containerClient,
+        CancellationToken cancellationToken)
+    {
+        async Task<BlobContainerProperties> FetchAsync()
+        {
+            try
+            {
+                var response = await containerClient.GetPropertiesAsync(cancellationToken: cancellationToken);
+                return response.Value;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                throw new HttpException(404, "project not found.");
+            }
+        }
+
+        var context = CatalogTelemetry.Current;
+        return context is null
+            ? await FetchAsync()
+            : await context.GetOrAddAsync(ProjectPropertiesKey(containerClient), FetchAsync);
+    }
+
+    private static string ProjectPropertiesKey(BlobContainerClient containerClient) =>
+        $"container-properties:{containerClient.Uri}";
 
     public void Dispose()
     {
@@ -217,8 +245,8 @@ public class AzureBlobStorageService(
         var containerClient = client.GetBlobContainerClient(projectName);
         try
         {
-            var properties = await containerClient.GetPropertiesAsync(cancellationToken: cancellationToken);
-            var metadata = properties.Value.Metadata;
+            var properties = await GetProjectPropertiesAsync(containerClient, cancellationToken);
+            var metadata = properties.Metadata;
             if (!metadata.TryGetValue("exp_catalog_type", out var type) || type != "project")
             {
                 throw new HttpException(404, "project not found.");
@@ -260,8 +288,8 @@ public class AzureBlobStorageService(
                 CardDisplayMetadata.ApplyGroundTruth(metadata, display.GroundTruth);
             },
             cancellationToken);
-        var properties = await containerClient.GetPropertiesAsync(cancellationToken: cancellationToken);
-        return ProjectFromMetadata(projectName, properties.Value.Metadata);
+        var properties = await GetProjectPropertiesAsync(containerClient, cancellationToken);
+        return ProjectFromMetadata(projectName, properties.Metadata);
     }
 
     private static Project ProjectFromMetadata(string name, IDictionary<string, string> metadata)
@@ -291,6 +319,7 @@ public class AzureBlobStorageService(
         }
         finally
         {
+            CatalogTelemetry.Current?.Invalidate(ProjectPropertiesKey(containerClient));
             projectMetadataLock.Release();
         }
     }
@@ -606,8 +635,8 @@ public class AzureBlobStorageService(
             throw new HttpException(409, "choose a different experiment baseline before hiding this set.");
         }
 
-        var projectProperties = await containerClient.GetPropertiesAsync(cancellationToken: cancellationToken);
-        if (projectProperties.Value.Metadata.TryGetValue("baseline", out var projectBaselineName) &&
+        var projectProperties = await GetProjectPropertiesAsync(containerClient, cancellationToken);
+        if (projectProperties.Metadata.TryGetValue("baseline", out var projectBaselineName) &&
             projectBaselineName == experimentName &&
             (experiment.BaselineSet ?? experiment.LastSet) == setName)
         {
@@ -882,8 +911,8 @@ public class AzureBlobStorageService(
         var containerClient = await this.ConnectAsync(projectName, cancellationToken);
 
         // identify the baseline experiment
-        var properties = await containerClient.GetPropertiesAsync(cancellationToken: cancellationToken);
-        if (!properties.Value.Metadata.TryGetValue("baseline", out var baselineExperimentName))
+        var properties = await GetProjectPropertiesAsync(containerClient, cancellationToken);
+        if (!properties.Metadata.TryGetValue("baseline", out var baselineExperimentName))
         {
             throw new HttpException(404, "no baseline experiment has been identified.");
         }

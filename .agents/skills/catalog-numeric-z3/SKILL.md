@@ -14,16 +14,21 @@ Stop when: `make formal` passes and the PR description says whether the model
 changed and why.
 
 `formal/z3/catalog-numeric/model.py` encodes each covered expression as exact
-real or integer arithmetic (IEEE doubles for the pre-#201 check) and asks Z3 for an input that breaks a property. `PASS` means Z3
-proved no such input exists; `COUNTEREXAMPLE` prints one. `make ci` runs it.
+real or integer arithmetic (IEEE doubles for the pre-#201 check) and asks Z3
+for an input that breaks an algebraic property. `PASS` means Z3 proved no
+counterexample exists for the model; `COUNTEREXAMPLE` prints one. It does not
+prove that finite-precision C# `decimal` or JavaScript `number` arithmetic
+preserves a nonzero sign: rounding can collapse a tiny quotient or distinct
+decimal values. Focused code tests and the README record this limit.
+`make ci` runs it.
 
 ## The promises
 
 | Check                         | In plain words                                                                                     | Harm when broken                                   |
 | ----------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| `normalize_in_range`          | For values inside `[min, max]`, the percent change has the same sign as the normalized change.     | A better result is shown red, or a worse green.    |
-| `normalize_out_of_range`      | The same holds for values outside `[min, max]`, which the catalog accepts.                         | Same, for out-of-range metrics.                    |
-| `normalize_signed_divisor`    | Pre-#200 formula `(nr - nb) / nb`. Must stay `COUNTEREXAMPLE` to show the property catches #189.   | The property has become too weak to find #189.     |
+| `normalize_in_range`          | For values inside the interval between distinct endpoints, and a nonzero normalized baseline, the exact-real percent change has the normalized-change sign. | A better result is shown red, or a worse green.    |
+| `normalize_out_of_range`      | The same holds for unrestricted values and any distinct endpoints, excluding a zero normalized baseline. | Same, for out-of-range metrics.                    |
+| `normalize_signed_divisor`    | Pre-#200 formula `(nr - nb) / nb` with unit endpoints. Must stay `COUNTEREXAMPLE` to show the property catches #189. | The property has become too weak to find #189.     |
 | `ci_indices`                  | For every validated config, both indices are in the bootstrap list, ordered, and trim equal tails. | Out-of-range index, inverted or lopsided interval. |
 | `ci_indices_exact_percentile` | For `0 < c < 1` the midpoint cap never binds, so `lower` is the textbook percentile.               | The cap silently changes the reported interval.    |
 | `ci_prefix_config_bounds`     | Pre-#201 code without validation. Must stay `COUNTEREXAMPLE` (`CONFIDENCE_LEVEL=0 N=4`).           | The property has become too weak to find #190.     |

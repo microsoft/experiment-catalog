@@ -32,7 +32,7 @@ separate account-wide 60 s lease on `$root/.experiment-catalog-compaction`;
 | Compactor | Acquire global ownership, `RunAsync`: create/read control blob, inspect even completed sources for orphan leases, cleanup, fence source (retained `LeaseIds` history), prepare, verify, restore under lease, verify, release, complete, cleanup |
 | Recoverer | `RecoverProjectCompactionsAsync` visits every journal including completed ones, then `CleanupOrphansAsync` lists reserved-prefix copies, checks source availability, renews ownership, and deletes the listed generation by ETag |
 | Writer    | `AddStorageRecord`: `EnsureAvailableAsync` (409 unless complete), `Exists` (404), `AppendBlock` without a lease (leased → 409)                        |
-| Reader    | `LoadExperimentAsync`: `EnsureAvailableAsync`, `GetProperties` (locked → 409), download                                                               |
+| Reader    | `LoadExperimentAsync` / `DownloadExperimentAsync`: `EnsureAvailableAsync`, `GetProperties` (locked → 409), ETag-conditioned download or ETag-keyed cache hit |
 | Abort     | An exception (`DisposeAsync` releases global ownership) or a crash (it does not), after any step, covering calls that landed before the failure |
 | Expire    | Global ownership expires under a crash or a live stalled process; bounded by `MaxStale`. An already-sent request can still land after expiry |
 
@@ -108,6 +108,11 @@ disables the sweep and still finds an orphan.
   useful scans are repeatable. Each scan models one orphan candidate; later
   scans can collect further candidates. `RecoversWhenQuiescent` is a terminal
   invariant, not a temporal proof that a scan eventually runs.
+- The reader collapses the properties check and conditioned download into one
+  successful read; intervening changes may instead produce a conflict. Cache
+  hits represent the version identified by the properties ETag, assuming cache
+  files are not externally corrupted. Cache publication buffers a complete,
+  conditioned download before making it available.
 - Records are modelled one per block; real `CopyAsync` batches into 4 MiB blocks,
   with copy progress abstracted to one record per append. Hash and length
   verification is modelled as content equality.
@@ -131,9 +136,10 @@ It fails when:
    fail until their issue is fixed. If your change fixes one, update its entry to `PASS` in the same PR.
    If a passing model starts failing, your change introduced a regression.
 2. **The modelled C# changed.** `fingerprint.py` hashes the members listed in its
-   `MODELLED` table (whitespace-insensitive, including all overloads) and compares
+   `MODELLED` table (as written, including whitespace and all overloads) and compares
    them with `code.fingerprint`. The whole ownership helper and the project
-   recovery scanner are covered.
+   recovery scanner are covered. Reader coverage includes the download and
+   cache lookup/publication helpers that enforce the read-version assumption.
 
 ### When CI fails
 
@@ -153,6 +159,12 @@ If you add a model, add an `MC_<name>.cfg` and an `expected.txt` entry. If the
 model covers more C#, add it to `MODELLED` in `fingerprint.py`.
 
 Fingerprint mismatch signals **possible drift**, not proof of semantic drift.
+Hashing preserves comment-ending newlines and literal contents; even
+formatting-only edits conservatively require review. The metadata setters'
+shared `UpdateExperimentMetadataAsync` helper is covered too, including its
+ETag condition and lease-contention handling. Metadata values and retry counts
+are outside the model's content invariants; no TLA+ action changes are needed
+for this coverage/hash correction because production semantics are unchanged.
 CI exits nonzero; the coding agent follows the maintenance skill, maps every
 covered change to the model, updates the model when semantics changed (or records
 a no-effect rationale), then refreshes the fingerprint and reruns `make formal`.

@@ -1,0 +1,159 @@
+{
+  "sets": 20,
+  "metrics": 50,
+  "iterations": 5,
+  "refs": 40,
+  "samples": 7,
+  "measurements": [
+    {
+      "endpoint": "compare",
+      "requested_encoding": "identity",
+      "baseline_ms": 248.9593,
+      "rewrite_ms": 175.8973,
+      "baseline_bytes": 290844,
+      "rewrite_bytes": 290843,
+      "rewrite_storage_rpcs": 11,
+      "rewrite_storage_bytes": 6824793
+    },
+    {
+      "endpoint": "compare",
+      "requested_encoding": "gzip",
+      "baseline_ms": 225.5396,
+      "rewrite_ms": 174.5785,
+      "baseline_bytes": 290842,
+      "rewrite_bytes": 44239,
+      "rewrite_storage_rpcs": 11,
+      "rewrite_storage_bytes": 6824793
+    },
+    {
+      "endpoint": "compare",
+      "requested_encoding": "br",
+      "baseline_ms": 230.8399,
+      "rewrite_ms": 171.8891,
+      "baseline_bytes": 290846,
+      "rewrite_bytes": 58964,
+      "rewrite_storage_rpcs": 11,
+      "rewrite_storage_bytes": 6824793
+    },
+    {
+      "endpoint": "compare-by-ref",
+      "requested_encoding": "identity",
+      "baseline_ms": 134.0616,
+      "rewrite_ms": 99.3637,
+      "baseline_bytes": 1425827,
+      "rewrite_bytes": 1425829,
+      "rewrite_storage_rpcs": 11,
+      "rewrite_storage_bytes": 6824793
+    },
+    {
+      "endpoint": "compare-by-ref",
+      "requested_encoding": "gzip",
+      "baseline_ms": 129.3865,
+      "rewrite_ms": 99.0932,
+      "baseline_bytes": 1425825,
+      "rewrite_bytes": 125940,
+      "rewrite_storage_rpcs": 11,
+      "rewrite_storage_bytes": 6824793
+    },
+    {
+      "endpoint": "compare-by-ref",
+      "requested_encoding": "br",
+      "baseline_ms": 133.109,
+      "rewrite_ms": 99.155,
+      "baseline_bytes": 1425818,
+      "rewrite_bytes": 260289,
+      "rewrite_storage_rpcs": 11,
+      "rewrite_storage_bytes": 6824793
+    },
+    {
+      "endpoint": "set-results",
+      "requested_encoding": "identity",
+      "baseline_ms": 108.0321,
+      "rewrite_ms": 100.1557,
+      "baseline_bytes": 1827065,
+      "rewrite_bytes": 1827065,
+      "rewrite_storage_rpcs": 7,
+      "rewrite_storage_bytes": 6500053
+    },
+    {
+      "endpoint": "set-results",
+      "requested_encoding": "gzip",
+      "baseline_ms": 116.7808,
+      "rewrite_ms": 95.9127,
+      "baseline_bytes": 1827065,
+      "rewrite_bytes": 184275,
+      "rewrite_storage_rpcs": 7,
+      "rewrite_storage_bytes": 6500053
+    },
+    {
+      "endpoint": "set-results",
+      "requested_encoding": "br",
+      "baseline_ms": 112.018,
+      "rewrite_ms": 102.8541,
+      "baseline_bytes": 1827065,
+      "rewrite_bytes": 233055,
+      "rewrite_storage_rpcs": 7,
+      "rewrite_storage_bytes": 6500053
+    },
+    {
+      "endpoint": "metrics-csv",
+      "requested_encoding": "identity",
+      "baseline_ms": 140.2128,
+      "rewrite_ms": 146.4293,
+      "baseline_bytes": 1046745,
+      "rewrite_bytes": 1046745,
+      "rewrite_storage_rpcs": 5,
+      "rewrite_storage_bytes": 6495402
+    },
+    {
+      "endpoint": "metrics-csv",
+      "requested_encoding": "gzip",
+      "baseline_ms": 141.0123,
+      "rewrite_ms": 143.77,
+      "baseline_bytes": 1046745,
+      "rewrite_bytes": 56133,
+      "rewrite_storage_rpcs": 5,
+      "rewrite_storage_bytes": 6495402
+    },
+    {
+      "endpoint": "metrics-csv",
+      "requested_encoding": "br",
+      "baseline_ms": 138.8706,
+      "rewrite_ms": 150.4226,
+      "baseline_bytes": 1046745,
+      "rewrite_bytes": 174559,
+      "rewrite_storage_rpcs": 5,
+      "rewrite_storage_bytes": 6495402
+    },
+    {
+      "endpoint": "download",
+      "requested_encoding": "identity",
+      "baseline_ms": 21.5607,
+      "rewrite_ms": 22.7625,
+      "baseline_bytes": 6495402,
+      "rewrite_bytes": 6495402,
+      "rewrite_storage_rpcs": 6,
+      "rewrite_storage_bytes": 6495402
+    },
+    {
+      "endpoint": "download",
+      "requested_encoding": "gzip",
+      "baseline_ms": 22.7626,
+      "rewrite_ms": 28.0462,
+      "baseline_bytes": 6495402,
+      "rewrite_bytes": 1165570,
+      "rewrite_storage_rpcs": 6,
+      "rewrite_storage_bytes": 6495402
+    },
+    {
+      "endpoint": "download",
+      "requested_encoding": "br",
+      "baseline_ms": 25.538,
+      "rewrite_ms": 27.8627,
+      "baseline_bytes": 6495402,
+      "rewrite_bytes": 530219,
+      "rewrite_storage_rpcs": 6,
+      "rewrite_storage_bytes": 6495402
+    }
+  ]
+}

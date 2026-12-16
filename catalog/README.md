@@ -492,8 +492,8 @@ Metric definition fields:
 | -------------------- | -------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `name`               | string   | yes      | Metric name (must be a valid identifier).                                                                                                                                                                                   |
 | `description`        | string   | no       | Human-readable presentation text that users can reveal below metric rows in the comparison UI. This is optional metadata only; it is not required to submit metrics and does not change aggregation or stored result rows. |
-| `min`                | number   | no       | Minimum possible value. Used with `max` for normalization and chart y-axis bounds.                                                                                                                                          |
-| `max`                | number   | no       | Maximum possible value. Used with `min` for normalization and chart y-axis bounds.                                                                                                                                          |
+| `min`                | number   | no       | Normalization endpoint used with `max` and a chart y-axis bound; it does not validate submitted metric values.                                                                                                               |
+| `max`                | number   | no       | Normalization endpoint used with `min` and a chart y-axis bound; it does not validate submitted metric values.                                                                                                               |
 | `aggregate_function` | string   | no       | `Default`, `Average`, `AverageByRef`, `Precision`, `Recall`, `F1`, `MicroPrecision`, `MicroRecall`, `MicroF1`, `MacroPrecision`, `MacroRecall`, `MacroF1`, `Accuracy`, `Count`, or `Cost`. Defaults to `Default`.                  |
 | `order`              | integer  | no       | Display order in the UI (lower numbers appear first).                                                                                                                                                                       |
 | `is_important`       | boolean  | no       | When `true`, the metric is highlighted in the UI. Defaults to `false`.                                                                                                                                                      |
@@ -503,6 +503,10 @@ Metric-definition descriptions are optional presentation metadata. They are
 returned with `metric_definitions`, but result submission does not require
 them, and the catalog does not read them during aggregation, comparison,
 statistics, filtering semantics, or export generation.
+
+Normalization requires both endpoints and they must differ. Reversed endpoints
+(`min > max`) are supported and reverse the normalized direction; submitted
+metric values are not constrained to lie between the endpoints.
 
 Aggregation behavior:
 

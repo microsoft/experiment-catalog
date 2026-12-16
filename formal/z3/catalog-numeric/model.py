@@ -66,8 +66,9 @@ def fmt(model, value):
 # shown as +x% green / -x% red) and in catalog/policies/PercentImprovement.cs:
 #   change = (result.normalized - baseline.normalized) / |baseline.normalized|
 #
-# Property: the sign of the change matches the sign of (nr - nb), that is, the
-# percentage points the same way as the change in normalized score.
+# Exact-real property: the sign of the change matches the sign of (nr - nb),
+# that is, the percentage points the same way as the normalized score. This
+# does not model decimal rounding/overflow or JavaScript number conversion.
 # normalize_signed_divisor keeps the pre-#200 divisor (no |.|) so the model
 # shows it still detects #189.
 
@@ -80,7 +81,11 @@ def sign(x):
     return If(x > 0, 1, If(x < 0, -1, 0))
 
 
-def difp_setup(in_range: bool, divisor_abs: bool = True):
+def difp_setup(
+    in_range: bool,
+    divisor_abs: bool = True,
+    pin_unit_bounds: bool = False,
+):
     mn, mx, b, r = Reals("min max baseline result")
     nb, nr = normalize(b, mn, mx), normalize(r, mn, mx)
     s = Solver()
@@ -88,8 +93,8 @@ def difp_setup(in_range: bool, divisor_abs: bool = True):
     if in_range:
         lo, hi = If(mn < mx, mn, mx), If(mn < mx, mx, mn)
         s.add(lo <= b, b <= hi, lo <= r, r <= hi)
-    else:
-        # Pin a common [0, 1] definition so the witness is easy to read.
+    elif pin_unit_bounds:
+        # Keep the pre-fix witness small and easy to recognize.
         s.add(mn == 0, mx == 1)
     den = If(nb < 0, -nb, nb) if divisor_abs else nb
     change = (nr - nb) / den
@@ -113,7 +118,9 @@ def check_normalize_out_of_range():
 
 
 def check_normalize_signed_divisor():
-    return verdict(*difp_setup(in_range=False, divisor_abs=False))
+    return verdict(
+        *difp_setup(in_range=False, divisor_abs=False, pin_unit_bounds=True)
+    )
 
 
 # --- CalculateStatisticsService.CalculateConfidenceIntervalIndices -----------
